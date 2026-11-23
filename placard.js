@@ -18,20 +18,107 @@ const pName = p => p.k && AL[p.k] ? (p.u === "pc" && p.q > 1 ? AL[p.k].np || AL[
 const pEmoji = p => (AL[p.k] || {}).e || p.e || (LOCS.find(l => l[0] === p.loc) || [])[2] || "📦";
 
 function stockOf(k) { return k ? S.pantry.filter(p => p.k === k).reduce((a, p) => a + pGrams(p), 0) : 0; }
-// Une recette terminée retire ce qu'elle a utilisé (en commençant par ce qui périme en premier)
+// Retire w grammes de ces produits (déjà rangés : ce qui périme en premier d'abord) ; renvoie les grammes retirés
+function takeGrams(items, w) {
+  let left = w;
+  for (const p of items) {
+    if (left <= 0) break;
+    const pg = pGrams(p); if (!(pg > 0)) continue;
+    const take = Math.min(pg, left), per = p.u === "pc" ? AL[p.k].pc : 1;
+    left -= take; p.q = Math.round((pg - take) / per * 10) / 10;
+  }
+  return w - Math.max(0, left);
+}
+// Ce qu'on mange retire sa quantité d'un aliment connu (en commençant par ce qui périme en premier)
 function useStock(k, g) {
   const items = S.pantry.filter(p => p.k === k && pGrams(p) > 0).sort((a, b) => (a.exp || "9").localeCompare(b.exp || "9"));
   if (!items.length || !g) return [];
-  let left = g;
-  for (const p of items) {
-    if (left <= 0) break;
-    const pg = pGrams(p), take = Math.min(pg, left), per = p.u === "pc" ? AL[p.k].pc : 1;
-    left -= take; p.q = Math.round((pg - take) / per * 10) / 10;
-  }
+  const took = takeGrams(items, g);
   S.pantry = S.pantry.filter(p => p.u === "x" || p.q > 0.05);
-  return [`${AL[k].n} −${Math.round(g - Math.max(0, left))} g`];
+  return [`${AL[k].n} −${Math.round(took)} g`];
+}
+// Une recette faite (ou une portion validée dans la Semaine) retire ce qu'elle a utilisé d'un ingrédient ; f = part de la quantité prévue.
+// Produits du même aliment (sa clé, ou un nom qui le désigne : « Feta AOP » pour la feta) ; sinon, un produit sans aliment connu
+// au nom proche, comme pour ce qu'on mange (pantryMatches). Deux aliments connus différents ne se remplacent jamais (lait / lait de coco).
+// En grammes ou en pièces de poids connu : les grammes utilisés, ce qui périme en premier d'abord ;
+// compté à l'unité (×3) ou en pièces sans poids : les pièces de la recette, si elle compte en pièces ; sans quantité : il reste.
+function useIngredient(g, f) {
+  if (g.free || g.off || !(f > 0)) return [];
+  const nom = nameOf(g), found = pantryMatches(nom, g.k);
+  const same = g.k ? found.filter(p => (p.k || keyOfName(p.nom)) === g.k) : [];
+  const items = same.length ? same : found.filter(p => !(p.k && AL[p.k]) && !keyOfName(p.nom));
+  if (!items.length) return [];
+  const w = gramsOf(g) * f, took = w > 0 ? takeGrams(items, w) : 0;
+  let pc = g.u === "pc" && g.q > 0 ? g.q * f * (w > 0 ? 1 - took / w : 1) : 0, pcTook = 0;
+  for (const p of items) {
+    if (pc <= 0.05) break;
+    if (pGrams(p) > 0 || pUnknown(p) || !(p.q > 0)) continue;
+    const take = Math.min(p.q, pc); p.q = Math.round((p.q - take) * 10) / 10; pc -= take; pcTook += take;
+  }
+  S.pantry = S.pantry.filter(p => !items.includes(p) || (p.u === "x" ? p.q > 0 : p.q > 0.05));
+  return [took >= 1 && `${nom} −${Math.round(took)} g`, pcTook > 0 && `${nom} −${num(Math.round(pcTook * 10) / 10)}`].filter(Boolean);
 }
 function addPlat(p) { S.plats.push({ id: pid(), at: new Date().toISOString(), ...p }); }
+
+// ---- Ce qu'on mange (journal, assistant) sort du placard ----
+// Les produits du placard qui correspondent à un aliment : même aliment connu (clé), sinon un nom contenu dans l'autre,
+// mots entiers, au singulier (« yaourt nature » retrouve « Yaourts nature »)
+const singTxt = s => normTxt(s).replace(/([a-z]{3,})[sx]\b/g, "$1");
+function pantryMatches(nom, k) {
+  k = k && AL[k] ? k : keyOfName(nom);
+  const n = ` ${singTxt(nom)} `;
+  const byName = p => { const m = singTxt(pName(p)); return m.length >= 3 && (n.includes(` ${m} `) || ` ${m} `.includes(n)); };
+  return S.pantry.filter(p => (k && (p.k || keyOfName(p.nom)) === k) || byName(p)).sort((a, b) => (a.exp || "9").localeCompare(b.exp || "9"));
+}
+// Un produit « sans quantité » (ajouté sans poids ni nombre) : on ne sait pas s'il en reste après en avoir mangé
+const pUnknown = p => p.u === "x" && !(p.q > 1);
+// Ce qui est mangé est-il ce produit lui-même (« jambon » pour « tranches de jambon blanc »), et pas un plat qui en contient
+// (« petit-déj skyr-avoine-fruit » pour « skyr ») ? Seulement dans ce cas, une quantité non dite peut être devinée.
+const bareTxt = s => ` ${singTxt(s).replace(/\b\d+\b/g, " ").replace(/\s+/g, " ").trim()} `;
+function eatsWhole(nom, p) {
+  const n = bareTxt(nom), a = AL[p.k] || {};
+  return n.trim().length >= 3 && [pName(p), p.nom, a.n, a.np].some(x => x && bareTxt(x).includes(n));
+}
+// Retire du placard ce qui a été mangé. e = { nom, k, g (grammes), pc (pièces), kcal, fin (le produit est fini) }.
+//  - fin : le produit sort en entier ;
+//  - compté en grammes ou en pièces : la quantité mangée est retirée, comme pour une recette (useStock) ;
+//    sans grammes ni pièces, elle est estimée d'après les kcal, si c'est bien ce produit qui a été mangé (eatsWhole) ;
+//  - compté à l'unité (×3) : le nombre de pièces mangées, ou une unité si c'est ce produit qui a été mangé ;
+//  - sans quantité : il reste, sauf s'il est fini.
+// Renvoie ce qui a été retiré (produits d'avant + d = quantité retirée), pour l'affichage et pour annuler ; [] si rien n'a bougé.
+function eatFromPantry(e) {
+  const p = pantryMatches(e.nom, e.k)[0]; if (!p) return [];
+  const before = new Map(S.pantry.map(x => [x.id, { ...x }])), a = AL[p.k] || {}, whole = eatsWhole(e.nom, p);
+  const g = e.g > 0 ? e.g : e.pc > 0 && a.pc ? e.pc * a.pc : whole && e.kcal > 0 && a.k > 0 ? e.kcal * 100 / a.k : 0;
+  if (e.fin) p.q = 0;
+  else if (p.k && pGrams(p) > 0) { if (g) useStock(p.k, g); }
+  else if (p.u === "g") p.q = Math.max(0, p.q - (e.g > 0 ? e.g : 0));
+  else if (!pUnknown(p) && (e.pc > 0 || whole)) p.q = Math.max(0, p.q - (e.pc > 0 ? e.pc : 1));
+  S.pantry = S.pantry.filter(x => x.u === "x" ? x.q > 0 : x.q > 0.05);
+  const after = new Map(S.pantry.map(x => [x.id, x.q]));
+  return [...before.values()].map(b => ({ ...b, d: Math.round((b.q - (after.get(b.id) || 0)) * 10) / 10 })).filter(b => b.d > 0);
+}
+// Ce que eatFromPantry retirerait, sans rien changer (pour l'afficher avant d'ajouter au journal)
+function eatPreview(e) { const real = S.pantry; S.pantry = real.map(p => ({ ...p })); try { return eatFromPantry(e); } finally { S.pantry = real; } }
+// Annuler (repas supprimé du journal) : la quantité retirée revient au placard
+function putBackPantry(took) {
+  for (const { d, ...p } of took || []) {
+    const cur = S.pantry.find(x => x.id === p.id);
+    if (cur) cur.q = Math.round((cur.q + d) * 10) / 10; else S.pantry.push({ ...p, q: d });
+  }
+}
+const tookTxt = took => took.map(t => pName(t)).join(", ");
+// Dans la fiche d'ajout au journal : le produit du placard qui correspond, et ce qu'on en fait.
+// e = { nom, g, kcal } du repas ; « Retirer ce que je mange » n'est proposé que si ça retire vraiment quelque chose.
+function pantryPickHTML(e, cur) {
+  const p = e.nom && pantryMatches(e.nom)[0]; if (!p) return "";
+  const t = eatPreview(e), d = t.reduce((x, y) => x + y.d, 0);
+  const ch = t.length ? [["eat", `Retirer ce que je mange (−${p.u === "g" ? Math.round(d) + " g" : num(d)})`], ["fin", "Fini, tout retirer"], ["no", "Pas du placard"]]
+    : [["no", "Il en reste"], ["fin", "Fini, je le retire"]];
+  cur = ch.some(c => c[0] === cur) ? cur : ch[0][0];
+  return `<p class="sub">🗄️ Au placard : ${pEmoji(p)} ${esc(pName(p))}${pQty(p) ? " · " + esc(pQty(p)) : ""}</p>
+    <div class="chips" id="panpick">${ch.map(([v, l]) => `<button type="button" data-pan="${v}" class="${v === cur ? "cur" : ""}">${l}</button>`).join("")}</div>`;
+}
 
 // Un article de la liste de courses devient un produit du placard (en pièces si l'aliment a un poids moyen, sinon en grammes)
 function pantryItem(nom, k, g) {

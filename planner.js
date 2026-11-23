@@ -31,7 +31,7 @@ const P = { items: [], goal: 15, rec: null, view: "plan" }; // items : { recette
 function stockPortion(id, frac) {
   const r = getR(id); if (!r || !frac) return [];
   S.pre ||= {}; S.pre[id] = (S.pre[id] || 0) + frac; // mémorisé : la fin de cuisson ne le retirera pas une 2e fois
-  return curIngs(id, true).filter(g => !g.free && g.k).flatMap(g => useStock(g.k, gramsOf(g) / (r.n || 1) * frac));
+  return curIngs(id, true).flatMap(g => useIngredient(g, frac / (r.n || 1)));
 }
 // ---- Nouvel aliment (fruits, légumes, cueillette…) : partagé par toutes les fiches ----
 // done(clé) est appelé une fois l'aliment créé, pour rouvrir la fiche d'origine

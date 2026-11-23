@@ -34,7 +34,8 @@ Dans l'appli : ⚙️ › *Connecter un assistant* › *Activer*, puis copie le 
 | `list_foods` | Aliments connus (kcal, protéines, poids d'une pièce) |
 | `create_recipe` | Ajoute une recette (et la partage si demandé) |
 | `propose_week` | Propose le programme de la semaine ; la personne l'accepte dans l'appli |
-| `set_goals`, `log_food` | Change les objectifs, note un repas dans le journal |
+| `set_goals`, `log_food` | Change les objectifs, note un repas dans le journal (et le retire du placard s'il en vient) |
+| `remove_from_pantry` | Retire du placard un produit fini, jeté ou mangé hors journal |
 
 Ce que l'assistant écrit arrive dans l'appli à sa prochaine ouverture. Une semaine proposée n'est jamais lancée sans l'accord de la personne.
 

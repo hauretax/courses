@@ -179,12 +179,13 @@ async function api(req, env, path) {
 
 // ---------- MCP ----------
 const INSTRUCTIONS = `Tu es relié à l'appli « Courses & recettes » d'une personne : liste de courses, recettes avec mode cuisine, placard, journal des calories et protéines.
-Tu lis une copie de ses données, envoyée par son appli (get_profile indique de quand elle date). Ce que tu écris (recette, semaine proposée, objectifs, aliment mangé) arrive dans son appli à sa prochaine ouverture ; une semaine proposée n'est lancée que si la personne l'accepte dans l'appli.
+Tu lis une copie de ses données, envoyée par son appli (get_profile indique de quand elle date). Ce que tu écris (recette, semaine proposée, objectifs, aliment mangé, produit retiré du placard) arrive dans son appli à sa prochaine ouverture ; une semaine proposée n'est lancée que si la personne l'accepte dans l'appli.
 Pour préparer une semaine : get_profile (objectifs, goûts, notes), get_pantry (ce qu'il y a déjà, à utiliser d'abord), search_recipes, puis propose_week. S'il manque une recette, crée-la avec create_recipe (après list_foods pour utiliser les aliments connus : c'est ce qui permet le calcul des calories et la liste de courses).
 Pour une idée de repas avec ce qu'il y a : get_pantry (placard, articles ajoutés à la main à la liste, recettes déjà faisables) ; si rien ne va, crée une recette.
 Il manque un ingrédient au magasin : replace_ingredient (une variante de la recette prend sa place dans la semaine, la liste se met à jour). Un article hors recette (dentifrice, jambon…) : add_to_list.
 Une photo du frigo, du placard ou des courses : reconnais les produits puis add_to_pantry (avec la clé list_foods quand c'est un aliment connu).
 Ticket de caisse : read_receipt pour voir la photo, puis save_receipt avec chaque ligne (les prix servent au coût des recettes, les articles vont au placard).
+Ce que la personne mange : log_food le note au journal et le retire aussi du placard (donne food quand c'est un aliment connu, grams ou pieces pour la quantité mangée, finished: true si le paquet ou la boîte est fini, from_pantry: false si ça ne vient pas de chez elle : restaurant, chez quelqu'un). Un produit fini, jeté ou périmé sans repas à noter : remove_from_pantry.
 Un repas équilibré = une source de protéines + des légumes ; le féculent est facultatif. Les gens cuisinent souvent en grosses fournées : mieux vaut 3 ou 4 plats en plusieurs portions que 14 plats différents, sauf demande contraire. Parle français.`;
 
 const P = (type, description, extra = {}) => ({ type, description, ...extra });
@@ -238,9 +239,36 @@ const TOOLS = [
         food: P("string", "Clé de l'aliment (list_foods) si c'en est un"), grams: P("number", "Poids total acheté en grammes, si connu (sert au prix au gramme)"),
         to_pantry: P("boolean", "false pour ce qui ne se range pas au placard (sac, consigne…). Défaut : true") } } }) } } },
   { name: "set_goals", description: "Change les objectifs quotidiens de la personne.", inputSchema: { type: "object", properties: { kcal: P("number", "kcal par jour"), prot: P("number", "Protéines par jour (g)") } } },
-  { name: "log_food", description: "Ajoute au journal quelque chose que la personne dit avoir mangé.", inputSchema: { type: "object", required: ["name", "kcal"], properties: {
-    name: P("string", "Quoi"), kcal: P("number", ""), prot: P("number", "Protéines (g)"), meal: P("string", "Repas", { enum: MEALS }), at: P("string", "Date et heure ISO (défaut : maintenant)") } } }
+  { name: "log_food", description: "Ajoute au journal quelque chose que la personne dit avoir mangé, et le retire du placard s'il y est (même aliment connu, sinon même nom) : la quantité mangée est retirée d'un produit compté en grammes ou en pièces (estimée d'après les kcal si grams et pieces manquent), une unité d'un produit compté à l'unité, et le produit entier si finished. Un produit sans quantité connue au placard n'est retiré que s'il est fini. Sans produit correspondant, seul le journal change.",
+    inputSchema: { type: "object", required: ["name", "kcal"], properties: {
+    name: P("string", "Quoi"), kcal: P("number", ""), prot: P("number", "Protéines (g)"), meal: P("string", "Repas", { enum: MEALS }), at: P("string", "Date et heure ISO (défaut : maintenant)"),
+    food: P("string", "Clé de l'aliment (list_foods) si c'en est un : aide à le retrouver au placard"), grams: P("number", "Quantité mangée en grammes, si connue ou estimable"),
+    pieces: P("number", "Nombre de pièces ou d'unités mangées (2 œufs, 1 yaourt)"), finished: P("boolean", "true si le produit est fini (le paquet, la boîte, le reste) : il sort du placard en entier"),
+    from_pantry: P("boolean", "false si ça ne vient pas de chez la personne (restaurant, chez quelqu'un, acheté et mangé dehors) : rien n'est retiré du placard. Défaut : true") } } },
+  { name: "remove_from_pantry", description: "Retire des produits du placard, du frigo ou du congélateur : fini, jeté, périmé, donné, ou mangé sans être noté au journal (pour un repas, log_food le retire déjà). Avec grams ou pieces, seule cette quantité est retirée ; sinon le produit sort en entier. Le changement arrive dans l'appli à sa prochaine ouverture.",
+    inputSchema: { type: "object", required: ["items"], properties: { items: P("array", "Produits", { items: { type: "object", required: ["name"], properties: {
+      name: P("string", "Le produit, tel qu'il apparaît dans get_pantry"), food: P("string", "Clé de l'aliment (cle dans get_pantry, ou list_foods)"),
+      grams: P("number", "Quantité à retirer en grammes (défaut : tout)"), pieces: P("number", "Nombre de pièces ou d'unités à retirer (défaut : tout)") } } }) } } }
 ];
+
+// Le produit du placard (copie envoyée par l'appli) qui correspond à un nom ou une clé ; l'appli refait la même recherche sur ses données à jour
+const normTxt = s => norm(s).replace(/[^a-z0-9]+/g, " ").trim();
+function keyOfName(nom, foods) {
+  const n = ` ${normTxt(nom)} `; let best = null, len = 0;
+  for (const [k, a] of Object.entries({ ...AL, ...foods })) for (const x of [a.n, a.np]) {
+    const y = normTxt(x); if (y.length >= 3 && y.length > len && n.includes(` ${y} `)) { best = k; len = y.length; }
+  }
+  return best;
+}
+const singTxt = s => normTxt(s).replace(/([a-z]{3,})[sx]\b/g, "$1");
+function pantryHit(V, name, key) {
+  const foods = V.foods || {}, k = key && (AL[key] || foods[key]) ? key : keyOfName(name, foods), n = ` ${singTxt(name)} `;
+  return (V.pantry || []).find(p => (k && (p.cle || keyOfName(p.nom, foods)) === k) || (() => { const m = singTxt(p.nom); return m.length >= 3 && (n.includes(` ${m} `) || ` ${m} `.includes(n)); })());
+}
+// Ce qui est mangé est ce produit lui-même, pas un plat qui en contient (même règle que l'appli)
+const bareTxt = s => ` ${singTxt(s).replace(/\b\d+\b/g, " ").replace(/\s+/g, " ").trim()} `;
+const eatsWhole = (name, p) => bareTxt(name).trim().length >= 3 && bareTxt(p.nom).includes(bareTxt(name));
+const qtyOf = a => ({ ...(+a.grams > 0 ? { g: Math.round(+a.grams) } : {}), ...(+a.pieces > 0 ? { pc: Math.round(+a.pieces * 10) / 10 } : {}) });
 
 const norm = s => String(s || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
 function ingText(g, extra) {
@@ -415,8 +443,24 @@ async function callTool(env, uh, name, a) {
       const nom = str(a.name, 120), kcal = Math.round(+a.kcal);
       if (!nom || !(kcal >= 0 && kcal < 10000)) throw new Error("name et kcal sont obligatoires");
       const at = a.at && !isNaN(new Date(a.at)) ? new Date(a.at).toISOString() : new Date().toISOString();
-      await push("food", { nom, kcal, prot: Math.max(0, Math.round(+a.prot || 0)), meal: MEALS.includes(a.meal) ? a.meal : null, at });
-      return { message: "Ajouté : visible dans le journal à la prochaine ouverture de l'appli." };
+      const out = a.from_pantry === false, k = a.food && (AL[a.food] || foods[a.food]) ? a.food : null, hit = !out && pantryHit(V, nom, k);
+      await push("food", { nom, kcal, prot: Math.max(0, Math.round(+a.prot || 0)), meal: MEALS.includes(a.meal) ? a.meal : null, at,
+        ...(k ? { k } : {}), ...qtyOf(a), ...(a.finished === true ? { fin: true } : {}), ...(out ? { out: true } : {}) });
+      return { message: "Ajouté : visible dans le journal à la prochaine ouverture de l'appli." + (out ? "" : hit
+        ? ` Au placard, « ${hit.nom} »${hit.quantite ? " (" + hit.quantite + ")" : ""} sera ${a.finished === true ? "retiré en entier"
+          : hit.quantite && (+a.grams > 0 || +a.pieces > 0 || eatsWhole(nom, hit)) ? "diminué de ce qui a été mangé"
+          : "laissé tel quel : " + (hit.quantite ? "donne grams ou pieces pour retirer la quantité mangée" : "sa quantité est inconnue") + " (finished: true s'il est fini)"}.`
+        : " Rien de correspondant dans la dernière copie du placard : rien n'en sera retiré.") };
+    }
+    case "remove_from_pantry": {
+      const items = (Array.isArray(a.items) ? a.items : []).slice(0, 60).map(i => ({ nom: str(i && i.name, 80),
+        ...(i && i.food && (AL[i.food] || foods[i.food]) ? { k: i.food } : {}), ...qtyOf(i || {}) })).filter(i => i.nom);
+      if (!items.length) throw new Error("items est vide");
+      await push("unpantry", { items });
+      const hits = items.map(i => [i, pantryHit(V, i.nom, i.k)]);
+      return { message: "Envoyé : retiré du placard à la prochaine ouverture de l'appli.",
+        trouves: hits.filter(([, h]) => h).map(([i, h]) => `${h.nom}${h.quantite ? " (" + h.quantite + ")" : ""} : ${i.g ? i.g + " g retirés" : i.pc ? i.pc + " retiré(s)" : "retiré en entier"}`),
+        introuvables: hits.filter(([, h]) => !h).map(([i]) => i.nom) };
     }
   }
   throw new Error("outil inconnu : " + name);

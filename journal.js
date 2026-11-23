@@ -76,7 +76,7 @@ function renderJournal() {
     const df = e.target.closest("[data-delfood]");
     if (df) {
       if (!df.dataset.sure) { df.dataset.sure = 1; df.textContent = "?"; df.style.color = "#d33"; return; } // 1er appui : demande, 2e appui : supprime
-      S.food = S.food.filter(f => f.at !== df.dataset.delfood); save(); render();
+      const food = S.food.find(f => f.at === df.dataset.delfood); if (food) deleteFood(food); save(); render();
     }
   };
 }
@@ -88,11 +88,24 @@ function stampFor(meal) {
   const [y, m, d] = J.day.split("-").map(Number);
   return new Date(y, m - 1, d, MEAL_HOUR[meal], Math.floor(Math.random() * 59), Math.floor(Math.random() * 59)).toISOString();
 }
+// f.pan : ce qu'on fait du produit du placard qui correspond ("eat" par défaut, "fin" = fini, "no" = pas du placard)
 function logFood(f) {
+  const took = f.pan === "no" ? [] : eatFromPantry({ nom: f.nom, g: f.qty, kcal: f.kcal, fin: f.pan === "fin" });
   S.food.push({ nom: f.nom, kcal: Math.round(f.kcal), prot: Math.round(f.prot || 0), meal: f.meal, qty: f.qty || null,
-    k100: f.k100 ?? null, p100: f.p100 ?? null, code: f.code || null, at: stampFor(f.meal) });
-  buzz(); save(); toast(`+ ${Math.round(f.kcal)} kcal`);
+    k100: f.k100 ?? null, p100: f.p100 ?? null, code: f.code || null, at: stampFor(f.meal), ...(took.length ? { took } : {}) });
+  buzz(); save(); toast(`+ ${Math.round(f.kcal)} kcal${took.length ? " · retiré du placard : " + tookTxt(took) : ""}`);
 }
+// Choix « placard » dans une fiche d'ajout : #panbox affiche le produit qui correspond, pan.v garde le choix
+// (pan.picked : choisi à la main, il reste choisi quand le nom ou la quantité change ; sinon le choix par défaut suit)
+function panBox(pan, e) {
+  const box = $("#panbox"); if (box) box.innerHTML = pantryPickHTML(e, pan.picked ? pan.v : null);
+  const b = document.querySelector("#panpick .cur"); pan.v = b ? b.dataset.pan : "eat";
+}
+function panClick(e, pan) {
+  const b = e.target.closest("[data-pan]"); if (!b) return;
+  pan.v = b.dataset.pan; pan.picked = true; document.querySelectorAll("#panpick button").forEach(x => x.classList.toggle("cur", x === b));
+}
+function deleteFood(food) { putBackPantry(food.took); S.food = S.food.filter(f => f !== food); }
 
 // ---- Réseau : passe par Android (pas de blocage CORS), sinon fetch dans un navigateur ----
 const pending = {};
@@ -211,6 +224,7 @@ function sheetFood(f) {
     ${per100 ? `<label class="qtyrow">Quantité <input id="qg" type="number" inputmode="decimal" value="${qty0}" min="0"> g</label>
       <div class="quick">${[50, 100, 150, 200, 250].map(g => `<button data-g="${g}">${g} g</button>`).join("")}${f.portion ? `<button data-g="${f.portion}">1 portion</button>` : ""}</div>` : ""}
     <div class="calc"><b id="ck"></b> kcal · <b id="cp"></b> g de protéines</div>
+    <div id="panbox"></div>
     <button class="primary wide" id="sadd">Ajouter</button>
     ${f.code ? `<div id="oprices"></div>` : ""}`, () => {
     if (f.code) showPrices(f.code);
@@ -218,16 +232,19 @@ function sheetFood(f) {
       const g = per100 ? +$("#qg").value || 0 : null;
       const k = per100 ? f.k100 * g / 100 : f.kcal, p = per100 ? f.p100 * g / 100 : f.prot;
       $("#ck").textContent = Math.round(k); $("#cp").textContent = Math.round(p);
+      panBox(pan, { nom: f.nom, g, kcal: k });
       return { k, p, g };
     };
+    const pan = { v: "eat" };
     calc();
     if (per100) { $("#qg").oninput = calc; }
     $("#sheet").onclick = e => {
+      panClick(e, pan);
       const b = e.target.closest("[data-g]");
       if (b) { $("#qg").value = b.dataset.g; calc(); }
       if (e.target.id === "sadd") {
         const { k, p, g } = calc();
-        logFood({ nom: f.nom, kcal: k, prot: p, meal: A.meal, qty: g, k100: f.k100, p100: f.p100, code: f.code });
+        logFood({ nom: f.nom, kcal: k, prot: p, meal: A.meal, qty: g, k100: f.k100, p100: f.p100, code: f.code, pan: pan.v });
         closeSheet(); closeAdd();
       }
     };
@@ -238,11 +255,15 @@ function sheetQuick() {
     <form id="qform" class="qform">
       <input id="qn" placeholder="Quoi ? (ex. pizza, bière…)" required>
       <div class="two"><input id="qk" type="number" inputmode="numeric" placeholder="kcal" required><input id="qp" type="number" inputmode="numeric" placeholder="protéines (g)"></div>
+      <div id="panbox"></div>
       <button class="primary wide">Ajouter</button></form>`, () => {
     $("#qn").focus();
+    const pan = { v: "eat" };
+    $("#qn").oninput = $("#qk").oninput = () => panBox(pan, { nom: $("#qn").value.trim(), kcal: +$("#qk").value || 0 });
+    $("#sheet").onclick = e => panClick(e, pan);
     $("#qform").onsubmit = e => {
       e.preventDefault();
-      logFood({ nom: $("#qn").value.trim(), kcal: +$("#qk").value || 0, prot: +$("#qp").value || 0, meal: A.meal });
+      logFood({ nom: $("#qn").value.trim(), kcal: +$("#qk").value || 0, prot: +$("#qp").value || 0, meal: A.meal, pan: pan.v });
       closeSheet(); closeAdd();
     };
   });
@@ -375,7 +396,7 @@ function sheetEditEntry(at) {
       $("#fdel").onclick = () => {
         const b = $("#fdel");
         if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = "Confirmer la suppression"; b.style.color = "#d33"; return; }
-        S.food = S.food.filter(f => f !== food); save(); closeSheet(); render();
+        deleteFood(food); save(); closeSheet(); render();
       };
     });
   }

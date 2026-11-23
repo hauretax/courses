@@ -454,7 +454,7 @@ function finishCook(id) {
   S.cooks.push(c); keep(id);
   const pre = Math.min(1, ((S.pre || {})[id] || 0) / (r.n || 1)); // part déjà retirée du placard en validant des repas dans la Semaine
   if (S.pre) delete S.pre[id];
-  const used = typeof useStock === "function" ? list.flatMap(g => g.k ? useStock(g.k, gramsOf(g) * (1 - pre)) : []) : [];
+  const used = typeof useIngredient === "function" ? list.flatMap(g => useIngredient(g, 1 - pre)) : [];
   S.steps[id] = {}; S.ings[id] = {}; delete S.sess[id];
   save(); buzz(80);
   $("#cook").classList.remove("open"); if (NATIVE) NATIVE.keepAwake(false);

@@ -345,6 +345,64 @@ window.addEventListener("load", () => {
         must(/Carrefour City, Nancy/.test(t) && /4,05/.test(t) && !/4,20/.test(t) && /9,90 € \/kg/.test(t), "prix : " + t);
       } finally { window.fetch = f0; closeSheet(); }
     });
+    await A("ce qu'on mange sort du placard (assistant et journal), un repas supprimé le remet", async () => {
+      S.pantry.push({ id: "tj", k: "jambonb", q: 4, u: "pc", loc: "frigo" }, { id: "ts", nom: "Saucisson", q: 1, u: "x", loc: "placard" },
+        { id: "ty", nom: "Yaourts nature", q: 4, u: "x", loc: "frigo" }, { id: "tb", nom: "Biscuits Petit Beurre", q: 1, u: "x", loc: "placard" },
+        { id: "tg", k: "ygrec", q: 500, u: "g", loc: "frigo" });
+      const qOf = id => (S.pantry.find(p => p.id === id) || { q: 0 }).q, at = () => new Date(Date.now() - Math.random() * 1e6).toISOString();
+      handleInbox([{ id: 40, kind: "food", data: { nom: "2 tranches de jambon", k: "jambonb", pc: 2, kcal: 92, prot: 16, at: at() } }]);
+      must(qOf("tj") === 2 && S.food[S.food.length - 1].took[0].d === 2, "jambon : " + qOf("tj") + " / " + JSON.stringify(S.food[S.food.length - 1]));
+      must(/retiré du placard : tranches de jambon blanc/.test(q("#toast").textContent), "message : " + q("#toast").textContent);
+      handleInbox([{ id: 41, kind: "food", data: { nom: "Saucisson", kcal: 200, prot: 12, at: at() } }]);
+      must(qOf("ts") === 1 && !S.food[S.food.length - 1].took, "saucisson sans quantité retiré alors qu'il n'est pas fini");
+      handleInbox([{ id: 42, kind: "food", data: { nom: "Saucisson", kcal: 100, prot: 6, fin: true, at: at() } }]);
+      must(!qOf("ts"), "saucisson fini toujours au placard");
+      handleInbox([{ id: 43, kind: "food", data: { nom: "Yaourt nature", kcal: 60, prot: 4, at: at() } }]);
+      must(qOf("ty") === 3, "yaourts (×4, un mangé) : " + qOf("ty"));
+      handleInbox([{ id: 44, kind: "food", data: { nom: "Yaourt grec", k: "ygrec", g: 150, kcal: 82, prot: 15, at: at() } },
+        { id: 45, kind: "food", data: { nom: "yaourt grec 0 %", kcal: 110, prot: 20, at: at() } }]);
+      must(qOf("tg") === 150, "yaourt grec (500 g − 150 g − 200 g estimés d'après les kcal) : " + qOf("tg"));
+      S.pantry.push({ id: "tk", k: "skyr", q: 1000, u: "g", loc: "frigo" });
+      handleInbox([{ id: 49, kind: "food", data: { nom: "Petit-déj skyr-avoine-fruit", kcal: 360, prot: 30, at: at() } }]);
+      must(qOf("tk") === 1000, "un plat qui contient du skyr a retiré du skyr sans quantité dite : " + qOf("tk"));
+      handleInbox([{ id: 50, kind: "food", data: { nom: "Bol skyr", kcal: 120, prot: 20, k: "skyr", g: 200, at: at() } }]);
+      must(qOf("tk") === 800, "quantité dite : " + qOf("tk")); S.pantry = S.pantry.filter(p => p.id !== "tk");
+      const n0 = S.pantry.length;
+      handleInbox([{ id: 46, kind: "food", data: { nom: "Jambon", kcal: 300, prot: 20, out: true, at: at() } }, { id: 47, kind: "food", data: { nom: "Kebab", kcal: 800, prot: 35, at: at() } }]);
+      must(S.pantry.length === n0 && qOf("tj") === 2, "mangé ailleurs ou sans produit au placard : le placard a bougé");
+      handleInbox([{ id: 48, kind: "unpantry", data: { items: [{ nom: "Biscuits Petit Beurre" }, { nom: "Ketchup" }, { nom: "Yaourt grec", k: "ygrec", g: 50 }] } }]);
+      must(!qOf("tb") && qOf("tg") === 100, "retrait à la main : biscuits " + qOf("tb") + ", yaourt grec " + qOf("tg"));
+      must(/pas au placard : Ketchup/.test(q("#toast").textContent), "introuvable non signalé : " + q("#toast").textContent);
+      // Dans l'appli : ajout rapide au journal, le produit du placard est proposé ; « Fini » le retire, supprimer le repas le remet
+      S.tab = "journal"; J.day = null; render(); openAdd("collation"); sheetQuick();
+      q("#qn").value = "Jambon"; q("#qn").dispatchEvent(new Event("input", { bubbles: true }));
+      must(/Au placard : .*tranches de jambon blanc/.test(q("#panbox").textContent) && q('#panpick .cur[data-pan="no"]'), "sans kcal, rien à retirer : " + q("#panbox").textContent);
+      q("#qk").value = 90; q("#qk").dispatchEvent(new Event("input", { bubbles: true }));
+      must(/Retirer ce que je mange \(−2\)/.test(q("#panbox").textContent) && q('#panpick .cur[data-pan="eat"]') && qOf("tj") === 2, "90 kcal de jambon = 2 tranches : " + q("#panbox").textContent);
+      q('[data-pan="fin"]').click(); q("#qform").requestSubmit();
+      const f = S.food[S.food.length - 1];
+      must(f.nom === "Jambon" && !qOf("tj") && f.took && f.took[0].d === 2, "« Fini » n'a pas retiré le jambon : " + JSON.stringify(f));
+      const del = q(`[data-delfood="${f.at}"]`); del.click(); del.click();
+      must(!S.food.includes(f) && qOf("tj") === 2, "repas supprimé : jambon pas remis (" + qOf("tj") + ")");
+      sheetQuick(); q("#qn").value = "Pizza"; q("#qn").dispatchEvent(new Event("input", { bubbles: true }));
+      must(!q("#panpick"), "rien au placard : aucun choix ne doit s'afficher"); closeSheet();
+      S.pantry = S.pantry.filter(p => !["tj", "ty", "tg"].includes(p.id));
+    });
+    await A("recette faite : retrouve aussi les produits du placard par leur nom", async () => {
+      S.lib.tplac = { nom: "Test placard", emoji: "🧪", n: 2, temps: "5 min", etapes: ["Tout mélanger"],
+        ingredients: [[200, "g", "boeuf"], [2, "pc", "oeuf"], [4, "pc", null, "blinis"], [300, "g", null, "lait"], "sel, poivre"] };
+      S.pantry.push({ id: "xb", nom: "Bœuf haché 5 % Charal", q: 300, u: "g", loc: "frigo", exp: "2026-01-01" },
+        { id: "xp", nom: "Blinis", q: 6, u: "x", loc: "frigo" }, { id: "xo", k: "oeuf", q: 1, u: "x", loc: "frigo" },
+        { id: "xc", k: "laitcoco", q: 400, u: "g", loc: "placard" });
+      const qOf = id => (S.pantry.find(p => p.id === id) || { q: 0 }).q;
+      finishCook("tplac"); const t = q("#sheet").textContent; closeSheet();
+      must(qOf("xb") === 100, "bœuf tapé à la main (nom qui désigne l'aliment) : " + qOf("xb"));
+      must(qOf("xp") === 2, "blinis (×6, aliment inconnu, 4 utilisés) : " + qOf("xp"));
+      must(qOf("xo") === 1, "œufs sans quantité : retirés alors qu'on ne sait pas s'il en reste");
+      must(qOf("xc") === 400, "lait de coco pris pour du lait : " + qOf("xc"));
+      must(/Retiré du placard : .*bœuf haché 5 % −200 g.*blinis −4/.test(t), "message : " + t);
+      S.pantry = S.pantry.filter(p => !["xb", "xp", "xo", "xc"].includes(p.id)); delete S.lib.tplac;
+    });
     out.push("FIN"); show();
   })();
 });

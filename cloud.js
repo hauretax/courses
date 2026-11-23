@@ -198,8 +198,18 @@ function handleInbox(items) {
       else if (kind === "food") {
         let at = d.at; while (S.food.some(f => f.at === at)) at = new Date(new Date(at).getTime() + 1).toISOString(); // l'heure sert d'identifiant
         const h = new Date(at).getHours();
-        S.food.push({ nom: d.nom, kcal: d.kcal, prot: d.prot, meal: d.meal || (h < 10.5 ? "petitdej" : h < 15 ? "dejeuner" : h < 18 ? "collation" : "diner"), at });
-        msgs.push("+ " + d.kcal + " kcal au journal");
+        // Ce qui vient de la maison sort du placard (d.out : mangé ailleurs)
+        const took = d.out ? [] : eatFromPantry({ nom: d.nom, k: d.k, g: d.g, pc: d.pc, kcal: d.kcal, fin: d.fin });
+        S.food.push({ nom: d.nom, kcal: d.kcal, prot: d.prot, meal: d.meal || (h < 10.5 ? "petitdej" : h < 15 ? "dejeuner" : h < 18 ? "collation" : "diner"), at, ...(took.length ? { took } : {}) });
+        msgs.push("+ " + d.kcal + " kcal au journal" + (took.length ? ", retiré du placard : " + tookTxt(took) : ""));
+      } else if (kind === "unpantry") { // fini, jeté, mangé hors journal : sans quantité, le produit sort en entier
+        const took = [], miss = [];
+        for (const it of d.items || []) {
+          const t = eatFromPantry({ nom: it.nom, k: it.k, g: it.g, pc: it.pc, fin: !(it.g > 0 || it.pc > 0) });
+          if (t.length) took.push(...t); else miss.push(it.nom);
+        }
+        if (took.length) msgs.push("retiré du placard : " + tookTxt(took));
+        if (miss.length) msgs.push("pas au placard : " + miss.join(", "));
       } else if (kind === "items") { // articles hors recettes ajoutés à la liste
         let n = 0;
         for (const it of d.items || []) {
@@ -294,7 +304,7 @@ function sheetSettings() {
 const mcpUrl = () => `${API}/mcp/${UID}`;
 function sheetAssistant() {
   if (!S.sync) return openSheet(`<h3>🤖 Connecter un assistant</h3>
-    <p class="sub">Un assistant (Claude, ChatGPT…) peut te préparer ta semaine : il connaît les recettes disponibles, ce que tu as au placard, ce que tu as mangé et les plats que tu as aimés. Il peut te proposer une semaine, créer des recettes, remplacer un ingrédient qui manque au magasin, ajouter des articles à ta liste, lire tes tickets de caisse et noter un repas dans ton journal.</p>
+    <p class="sub">Un assistant (Claude, ChatGPT…) peut te préparer ta semaine : il connaît les recettes disponibles, ce que tu as au placard, ce que tu as mangé et les plats que tu as aimés. Il peut te proposer une semaine, créer des recettes, remplacer un ingrédient qui manque au magasin, ajouter des articles à ta liste, lire tes tickets de caisse, noter un repas dans ton journal et retirer du placard ce que tu as mangé ou jeté.</p>
     <p class="sub">Pour ça, l'appli doit envoyer une <b>copie de tes données</b> (journal, placard, semaine, notes, recettes, et les photos de tes tickets de caisse pour qu'il les lise ; pas les photos de tes plats) sur le serveur, rangée sous ton code personnel. Sans cette option, rien de personnel ne quitte ton téléphone. Tu peux tout effacer du serveur quand tu veux.</p>
     <button class="primary wide" id="aon">Activer</button>`, () => {
     $("#aon").onclick = async () => {
