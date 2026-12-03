@@ -186,6 +186,7 @@ Il manque un ingrédient au magasin : replace_ingredient (une variante de la rec
 Une photo du frigo, du placard ou des courses : reconnais les produits puis add_to_pantry (avec la clé list_foods quand c'est un aliment connu).
 Ticket de caisse : read_receipt pour voir la photo, puis save_receipt avec chaque ligne (les prix servent au coût des recettes, les articles vont au placard).
 Ce que la personne mange : log_food le note au journal et le retire aussi du placard (donne food quand c'est un aliment connu, grams ou pieces pour la quantité mangée, finished: true si le paquet ou la boîte est fini, from_pantry: false si ça ne vient pas de chez elle : restaurant, chez quelqu'un). Un produit fini, jeté ou périmé sans repas à noter : remove_from_pantry.
+Placards perso (bureau, cave, 2e frigo…) : manage_place les crée, les renomme, les vide ou les supprime ; add_to_pantry (storage) les remplit ; move_in_pantry y déplace des produits (2 bananes de la maison au bureau) ; log_food et remove_from_pantry avec place retirent de là. Ce qui est dans un placard « pas à la maison » ne compte ni pour la liste de courses ni pour les recettes faisables.
 Un repas équilibré = une source de protéines + des légumes ; le féculent est facultatif. Les gens cuisinent souvent en grosses fournées : mieux vaut 3 ou 4 plats en plusieurs portions que 14 plats différents, sauf demande contraire. Parle français.`;
 
 const P = (type, description, extra = {}) => ({ type, description, ...extra });
@@ -195,7 +196,7 @@ const NEW_FOOD = { type: "object", required: ["name", "kcal_100g", "prot_100g"],
 const TOOLS = [
   { name: "get_profile", description: "Objectifs quotidiens (kcal, protéines), nombre de repas à couvrir par semaine, recettes favorites, notes et commentaires laissés sur les plats cuisinés, date de la dernière synchronisation.", inputSchema: { type: "object", properties: {} } },
   { name: "get_journal", description: "Ce que la personne a mangé : total kcal et protéines par jour, avec le détail des repas.", inputSchema: { type: "object", properties: { days: P("integer", "Nombre de jours en arrière (défaut 7, max 60)") } } },
-  { name: "get_pantry", description: "Contenu du placard, du frigo et du congélateur (avec les dates limites), portions de plats déjà cuisinés mises de côté, articles ajoutés à la main à la liste de courses (envies du moment, ex. feta) et recettes déjà faisables avec tout ça (ce qu'on a, ce qui manque).", inputSchema: { type: "object", properties: {} } },
+  { name: "get_pantry", description: "Contenu du placard, du frigo, du congélateur et des placards perso (avec les dates limites), portions de plats déjà cuisinés mises de côté, articles ajoutés à la main à la liste de courses (envies du moment, ex. feta) et recettes déjà faisables avec tout ça (ce qu'on a, ce qui manque).", inputSchema: { type: "object", properties: {} } },
   { name: "get_week", description: "La semaine en cours : plats prévus et portions, plats déjà cuisinés et part mangée, liste de courses restante.", inputSchema: { type: "object", properties: {} } },
   { name: "search_recipes", description: "Cherche dans les recettes disponibles : recettes de base de l'appli, recettes partagées par la communauté et recettes personnelles. Renvoie un résumé (id, nom, étiquettes, portions, temps, kcal et protéines par portion, note personnelle).",
     inputSchema: { type: "object", properties: { query: P("string", "Mots à chercher dans le nom ou les ingrédients"), type: P("string", "Étiquette", { enum: TYPES }), max_kcal: P("number", "kcal max par portion"), min_prot: P("number", "Protéines min par portion (g)"), limit: P("integer", "Défaut 40") } } },
@@ -222,7 +223,7 @@ const TOOLS = [
     inputSchema: { type: "object", required: ["items"], properties: { items: P("array", "Produits", { items: { type: "object", required: ["name"], properties: {
       name: P("string", "Le produit, en clair"), food: P("string", "Clé de l'aliment (list_foods) si c'en est un : c'est ce qui permet aux recettes de le retirer du placard"),
       qty: P("number", "Quantité"), unit: P("string", "g ou pc (pièces, paquets…)", { enum: ["g", "pc"] }),
-      storage: P("string", "Où il est rangé (défaut : selon l'aliment)", { enum: LOCS }), expires: P("string", "Date limite AAAA-MM-JJ, si elle est lisible") } } }) } } },
+      storage: P("string", "Où il est rangé : frigo, congel, placard, epices, ou un placard perso (son id ou son nom, voir get_pantry). Défaut : selon l'aliment"), expires: P("string", "Date limite AAAA-MM-JJ, si elle est lisible") } } }) } } },
   { name: "replace_ingredient", description: "Remplace un ingrédient d'une recette (ex. plus de poivrons au magasin) en changeant le moins de choses possible : une variante de la recette est créée (l'originale ne change pas) avec ses calories recalculées et, si la recette est prévue cette semaine, la variante prend sa place et la liste de courses est mise à jour dans l'appli.",
     inputSchema: { type: "object", required: ["recipe_id", "replace", "with"], properties: {
       recipe_id: P("string", "Identifiant de la recette"), replace: P("string", "Clé ou nom de l'ingrédient à remplacer (voir get_recipe)"),
@@ -244,11 +245,25 @@ const TOOLS = [
     name: P("string", "Quoi"), kcal: P("number", ""), prot: P("number", "Protéines (g)"), meal: P("string", "Repas", { enum: MEALS }), at: P("string", "Date et heure ISO (défaut : maintenant)"),
     food: P("string", "Clé de l'aliment (list_foods) si c'en est un : aide à le retrouver au placard"), grams: P("number", "Quantité mangée en grammes, si connue ou estimable"),
     pieces: P("number", "Nombre de pièces ou d'unités mangées (2 œufs, 1 yaourt)"), finished: P("boolean", "true si le produit est fini (le paquet, la boîte, le reste) : il sort du placard en entier"),
-    from_pantry: P("boolean", "false si ça ne vient pas de chez la personne (restaurant, chez quelqu'un, acheté et mangé dehors) : rien n'est retiré du placard. Défaut : true") } } },
+    from_pantry: P("boolean", "false si ça ne vient pas de chez la personne (restaurant, chez quelqu'un, acheté et mangé dehors) : rien n'est retiré du placard. Défaut : true"),
+    place: P("string", "Où était ce qui a été mangé, si la personne le dit (ex. un placard perso « Bureau ») : il est retiré de là. Défaut : la maison d'abord") } } },
   { name: "remove_from_pantry", description: "Retire des produits du placard, du frigo ou du congélateur : fini, jeté, périmé, donné, ou mangé sans être noté au journal (pour un repas, log_food le retire déjà). Avec grams ou pieces, seule cette quantité est retirée ; sinon le produit sort en entier. Le changement arrive dans l'appli à sa prochaine ouverture.",
     inputSchema: { type: "object", required: ["items"], properties: { items: P("array", "Produits", { items: { type: "object", required: ["name"], properties: {
       name: P("string", "Le produit, tel qu'il apparaît dans get_pantry"), food: P("string", "Clé de l'aliment (cle dans get_pantry, ou list_foods)"),
-      grams: P("number", "Quantité à retirer en grammes (défaut : tout)"), pieces: P("number", "Nombre de pièces ou d'unités à retirer (défaut : tout)") } } }) } } }
+      grams: P("number", "Quantité à retirer en grammes (défaut : tout)"), pieces: P("number", "Nombre de pièces ou d'unités à retirer (défaut : tout)") } } }),
+      place: P("string", "Seulement dans ce lieu (frigo, placard, un placard perso…). Défaut : la maison d'abord") } } },
+  { name: "manage_place", description: "Crée, modifie, vide ou supprime un placard perso (bureau, cave, frigo du garage…), à côté du frigo, du congélateur, du placard et des épices qui, eux, ne changent pas. Un placard « pas à la maison » (at_home: false) ne compte ni pour la liste de courses ni pour les recettes faisables. Pour le remplir : add_to_pantry avec storage ; pour y déplacer ce qu'il y a déjà : move_in_pantry. Arrive dans l'appli à sa prochaine ouverture.",
+    inputSchema: { type: "object", required: ["action"], properties: {
+      action: P("string", "create : nouveau placard ; update : nom, emoji ou at_home ; empty : retire tous ses produits ; delete : le supprime, ses produits vont dans move_to", { enum: ["create", "update", "empty", "delete"] }),
+      place: P("string", "Le placard perso visé (id ou nom, voir get_pantry) ; pas pour create"), name: P("string", "Nom (create, ou nouveau nom pour update)"),
+      emoji: P("string", "Un emoji"), at_home: P("boolean", "false si le placard n'est pas chez la personne (bureau, voiture…). Défaut à la création : true"),
+      move_to: P("string", "delete : où vont ses produits (frigo, placard… ou un autre placard perso). Défaut : placard. Pour les jeter, empty d'abord") } } },
+  { name: "move_in_pantry", description: "Déplace des produits d'un lieu à un autre : la personne emporte 2 bananes et des amandes au bureau, sort quelque chose du congélateur… Avec grams ou pieces, seule cette quantité part ; sinon le produit entier. Arrive dans l'appli à sa prochaine ouverture.",
+    inputSchema: { type: "object", required: ["items", "to"], properties: {
+      to: P("string", "Où ils vont : frigo, congel, placard, epices, ou un placard perso (id ou nom)"), from: P("string", "D'où ils viennent (défaut : la maison d'abord)"),
+      items: P("array", "Produits", { items: { type: "object", required: ["name"], properties: {
+        name: P("string", "Le produit, tel qu'il apparaît dans get_pantry"), food: P("string", "Clé de l'aliment (cle dans get_pantry, ou list_foods)"),
+        grams: P("number", "Quantité à déplacer en grammes (défaut : tout)"), pieces: P("number", "Nombre de pièces ou d'unités à déplacer (défaut : tout)") } } }) } } }
 ];
 
 // Le produit du placard (copie envoyée par l'appli) qui correspond à un nom ou une clé ; l'appli refait la même recherche sur ses données à jour
@@ -261,10 +276,35 @@ function keyOfName(nom, foods) {
   return best;
 }
 const singTxt = s => normTxt(s).replace(/([a-z]{3,})[sx]\b/g, "$1");
-function pantryHit(V, name, key) {
+function pantryHit(V, name, key, loc) {
   const foods = V.foods || {}, k = key && (AL[key] || foods[key]) ? key : keyOfName(name, foods), n = ` ${singTxt(name)} `;
-  return (V.pantry || []).find(p => (k && (p.cle || keyOfName(p.nom, foods)) === k) || (() => { const m = singTxt(p.nom); return m.length >= 3 && (n.includes(` ${m} `) || ` ${m} `.includes(n)); })());
+  return (V.pantry || []).find(p => (!loc || p.lieu === loc) && ((k && (p.cle || keyOfName(p.nom, foods)) === k) || (() => { const m = singTxt(p.nom); return m.length >= 3 && (n.includes(` ${m} `) || ` ${m} `.includes(n)); })()));
 }
+// Les lieux : les 4 de base, et les placards perso (copie de l'appli + ceux créés, modifiés ou supprimés depuis, en attente dans l'inbox)
+// Sans prototype : « constructor » ou « toString » donnés comme lieu ne doivent rien trouver
+const LOC_NAMES = Object.assign(Object.create(null), { frigo: "Frigo", congel: "Congélateur", placard: "Placard", epices: "Épices" });
+const LOC_ALIAS = Object.assign(Object.create(null), { frigidaire: "frigo", refrigerateur: "frigo", congelateur: "congel", epice: "epices" });
+async function placesOf(env, uh, V) {
+  const list = (V.places || []).map(p => ({ ...p }));
+  const { results } = await env.DB.prepare("SELECT data FROM inbox WHERE uh = ? AND kind = 'place' ORDER BY id").bind(uh).all();
+  for (const d of results.map(x => JSON.parse(x.data))) {
+    const p = list.find(x => x.id === d.id);
+    if (d.op === "create" && !p) list.push({ id: d.id, nom: d.nom, emoji: d.e, a_la_maison: !d.away });
+    else if (d.op === "update" && p) Object.assign(p, d.nom ? { nom: d.nom } : {}, d.e ? { emoji: d.e } : {}, typeof d.away === "boolean" ? { a_la_maison: !d.away } : {});
+    else if (d.op === "delete" && p) list.splice(list.indexOf(p), 1);
+  }
+  return list;
+}
+// Un lieu donné par l'assistant (clé, id ou nom) → sa clé ; null si inconnu
+function resolveLoc(s, places) {
+  const t = normTxt(s); if (!t) return null;
+  if (LOC_NAMES[s]) return s;
+  const base = Object.keys(LOC_NAMES).find(k => normTxt(LOC_NAMES[k]) === t) || LOC_ALIAS[t] || LOC_ALIAS[t.replace(/s$/, "")];
+  if (base) return base;
+  const p = places.find(x => x.id === s || normTxt(x.nom) === t);
+  return p ? p.id : null;
+}
+const locsTxt = places => [...Object.keys(LOC_NAMES), ...places.map(p => `${p.nom} (${p.id})`)].join(", ");
 // Ce qui est mangé est ce produit lui-même, pas un plat qui en contient (même règle que l'appli)
 const bareTxt = s => ` ${singTxt(s).replace(/\b\d+\b/g, " ").replace(/\s+/g, " ").trim()} `;
 const eatsWhole = (name, p) => bareTxt(name).trim().length >= 3 && bareTxt(p.nom).includes(bareTxt(name));
@@ -294,11 +334,25 @@ async function callTool(env, uh, name, a) {
     return out;
   };
   const push = (kind, data) => env.DB.prepare("INSERT INTO inbox (uh, kind, data, created) VALUES (?, ?, ?, ?)").bind(uh, kind, JSON.stringify(data), Date.now()).run();
+  // Placards perso : seulement si l'appli de la personne sait les recevoir (sinon le message serait perdu)
+  const needPlaces = () => { if (!(V.features || []).includes("places")) throw new Error("L'appli de la personne n'est pas encore à jour pour les placards perso : qu'elle l'ouvre une fois avec Internet, puis réessaie."); };
+  // Un lieu donné par l'assistant : sa clé, ou une erreur qui liste les lieux connus. Vide → null (défaut de l'outil).
+  const locArg = async (s, places) => {
+    if (!str(s, 60)) return null;
+    const l = resolveLoc(str(s, 60), places); if (!l) throw new Error(`Lieu inconnu : « ${s} ». Lieux : ${locsTxt(places)}. Pour en créer un : manage_place.`);
+    if (!LOC_NAMES[l]) needPlaces();
+    return l;
+  };
 
   switch (name) {
     case "get_profile": return { derniere_synchro: new Date(u.updated).toISOString(), objectifs: V.goals, favoris: V.favs, notes_des_plats: V.ratings, aujourd_hui: V.today };
     case "get_journal": { const n = Math.min(60, Math.max(1, +a.days || 7)); return { objectifs: V.goals, jours: (V.journal || []).slice(0, n) }; }
-    case "get_pantry": return { placard: V.pantry || [], plats_de_cote: V.dishes || [], articles_ajoutes_a_la_liste: V.extras || [], recettes_faisables: V.canMake || [] };
+    case "get_pantry": {
+      const places = await placesOf(env, uh, V), named = Object.fromEntries((V.places || []).map(p => [p.id, p.nom]));
+      return { placard: (V.pantry || []).map(p => named[p.lieu] ? { ...p, lieu: named[p.lieu], lieu_id: p.lieu } : p), plats_de_cote: V.dishes || [],
+        placards_perso: places.map(p => ({ id: p.id, nom: p.nom, emoji: p.emoji, a_la_maison: p.a_la_maison, produits: (V.pantry || []).filter(x => x.lieu === p.id).length })),
+        articles_ajoutes_a_la_liste: V.extras || [], recettes_faisables: V.canMake || [] };
+    }
     case "get_week": return { semaine: V.week || null, courses: V.shopping || [] };
     case "list_foods": {
       const q = norm(a.query), all = { ...AL, ...foods };
@@ -357,9 +411,11 @@ async function callTool(env, uh, name, a) {
       return { message: "Ajouté à la liste de courses : visible à la prochaine ouverture de l'appli.", articles: items.map(i => i.nom + (i.qte ? " : " + i.qte : "")) };
     }
     case "add_to_pantry": {
-      const items = (Array.isArray(a.items) ? a.items : []).slice(0, 60).map(i => ({ nom: str(i && i.name, 80),
+      const places = await placesOf(env, uh, V), raw = (Array.isArray(a.items) ? a.items : []).slice(0, 60), locs = [];
+      for (const i of raw) locs.push(await locArg(i && i.storage, places));
+      const items = raw.map((i, n) => ({ nom: str(i && i.name, 80),
         ...(i.food && (AL[i.food] || foods[i.food]) ? { k: i.food } : {}), ...(+i.qty > 0 ? { q: Math.round(+i.qty * 100) / 100, u: i.unit === "pc" ? "pc" : "g" } : {}),
-        ...(LOCS.includes(i.storage) ? { loc: i.storage } : {}), ...(/^\d{4}-\d{2}-\d{2}$/.test(i.expires || "") ? { exp: i.expires } : {}) })).filter(i => i.nom);
+        ...(locs[n] ? { loc: locs[n] } : {}), ...(/^\d{4}-\d{2}-\d{2}$/.test(i.expires || "") ? { exp: i.expires } : {}) })).filter(i => i.nom);
       if (!items.length) throw new Error("items est vide");
       await push("pantry", { items });
       return { message: "Ajouté au placard : visible à la prochaine ouverture de l'appli.", produits: items.map(i => i.nom) };
@@ -443,11 +499,12 @@ async function callTool(env, uh, name, a) {
       const nom = str(a.name, 120), kcal = Math.round(+a.kcal);
       if (!nom || !(kcal >= 0 && kcal < 10000)) throw new Error("name et kcal sont obligatoires");
       const at = a.at && !isNaN(new Date(a.at)) ? new Date(a.at).toISOString() : new Date().toISOString();
-      const out = a.from_pantry === false, k = a.food && (AL[a.food] || foods[a.food]) ? a.food : null, hit = !out && pantryHit(V, nom, k);
+      const out = a.from_pantry === false, k = a.food && (AL[a.food] || foods[a.food]) ? a.food : null;
+      const loc = out ? null : await locArg(a.place, await placesOf(env, uh, V)), hit = !out && pantryHit(V, nom, k, loc);
       await push("food", { nom, kcal, prot: Math.max(0, Math.round(+a.prot || 0)), meal: MEALS.includes(a.meal) ? a.meal : null, at,
-        ...(k ? { k } : {}), ...qtyOf(a), ...(a.finished === true ? { fin: true } : {}), ...(out ? { out: true } : {}) });
+        ...(k ? { k } : {}), ...qtyOf(a), ...(a.finished === true ? { fin: true } : {}), ...(out ? { out: true } : {}), ...(loc ? { loc } : {}) });
       return { message: "Ajouté : visible dans le journal à la prochaine ouverture de l'appli." + (out ? "" : hit
-        ? ` Au placard, « ${hit.nom} »${hit.quantite ? " (" + hit.quantite + ")" : ""} sera ${a.finished === true ? "retiré en entier"
+        ? ` ${(V.places || []).some(x => x.id === hit.lieu) ? `Dans « ${V.places.find(x => x.id === hit.lieu).nom} »` : "Au placard"}, « ${hit.nom} »${hit.quantite ? " (" + hit.quantite + ")" : ""} sera ${a.finished === true ? "retiré en entier"
           : hit.quantite && (+a.grams > 0 || +a.pieces > 0 || eatsWhole(nom, hit)) ? "diminué de ce qui a été mangé"
           : "laissé tel quel : " + (hit.quantite ? "donne grams ou pieces pour retirer la quantité mangée" : "sa quantité est inconnue") + " (finished: true s'il est fini)"}.`
         : " Rien de correspondant dans la dernière copie du placard : rien n'en sera retiré.") };
@@ -456,10 +513,59 @@ async function callTool(env, uh, name, a) {
       const items = (Array.isArray(a.items) ? a.items : []).slice(0, 60).map(i => ({ nom: str(i && i.name, 80),
         ...(i && i.food && (AL[i.food] || foods[i.food]) ? { k: i.food } : {}), ...qtyOf(i || {}) })).filter(i => i.nom);
       if (!items.length) throw new Error("items est vide");
-      await push("unpantry", { items });
-      const hits = items.map(i => [i, pantryHit(V, i.nom, i.k)]);
+      const loc = await locArg(a.place, await placesOf(env, uh, V));
+      await push("unpantry", { items, ...(loc ? { loc } : {}) });
+      const hits = items.map(i => [i, pantryHit(V, i.nom, i.k, loc)]);
       return { message: "Envoyé : retiré du placard à la prochaine ouverture de l'appli.",
         trouves: hits.filter(([, h]) => h).map(([i, h]) => `${h.nom}${h.quantite ? " (" + h.quantite + ")" : ""} : ${i.g ? i.g + " g retirés" : i.pc ? i.pc + " retiré(s)" : "retiré en entier"}`),
+        introuvables: hits.filter(([, h]) => !h).map(([i]) => i.nom) };
+    }
+    case "manage_place": {
+      needPlaces();
+      const places = await placesOf(env, uh, V), act = a.action, nom = str(a.name, 40), e = str(a.emoji, 8);
+      const taken = (n, id) => resolveLoc(n, places.filter(p => p.id !== id)) || ["frigidaire", "refrigerateur", "congelateur", "epice"].includes(normTxt(n));
+      if (act === "create") {
+        if (!nom) throw new Error("name est obligatoire pour create");
+        const same = places.find(p => normTxt(p.nom) === normTxt(nom));
+        if (same) return { id: same.id, message: `Le placard « ${same.nom} » existe déjà : rien de créé.` };
+        if (taken(nom)) throw new Error(`« ${nom} » est déjà le nom d'un lieu de base (${Object.values(LOC_NAMES).join(", ")}) : choisis-en un autre.`);
+        const id = rid("l"), away = a.at_home === false;
+        await push("place", { op: "create", id, nom, e: e || "📦", away });
+        return { id, nom, a_la_maison: !away, message: "Placard créé : visible dans l'appli à sa prochaine ouverture. Pour le remplir : add_to_pantry avec storage = cet id (ou son nom)." };
+      }
+      if (!["update", "empty", "delete"].includes(act)) throw new Error("action : create, update, empty ou delete");
+      const id = resolveLoc(str(a.place, 60), places), p = places.find(x => x.id === id);
+      if (!p) throw new Error(LOC_NAMES[id] ? `« ${LOC_NAMES[id]} » est un lieu de base : il ne se modifie pas. Placards perso : ${places.map(x => x.nom).join(", ") || "aucun"}.`
+        : `Placard perso inconnu : « ${a.place} ». Placards perso : ${places.map(x => `${x.nom} (${x.id})`).join(", ") || "aucun"}.`);
+      const n = (V.pantry || []).filter(x => x.lieu === p.id).length;
+      if (act === "update") {
+        if (nom && taken(nom, p.id)) throw new Error(`« ${nom} » est déjà le nom d'un autre lieu.`);
+        const d = { op: "update", id: p.id, ...(nom ? { nom } : {}), ...(e ? { e } : {}), ...(typeof a.at_home === "boolean" ? { away: !a.at_home } : {}) };
+        if (Object.keys(d).length === 2) throw new Error("rien à changer : donne name, emoji ou at_home");
+        await push("place", d);
+        return { id: p.id, message: `Placard « ${p.nom} » modifié à la prochaine ouverture de l'appli.` };
+      }
+      if (act === "empty") {
+        await push("place", { op: "empty", id: p.id });
+        return { id: p.id, message: `Placard « ${p.nom} » vidé à la prochaine ouverture de l'appli (${n} produit${n > 1 ? "s" : ""} dans la dernière copie).` };
+      }
+      const to = await locArg(a.move_to, places) || "placard";
+      if (to === p.id) throw new Error("move_to doit être un autre lieu que le placard supprimé");
+      await push("place", { op: "delete", id: p.id, to });
+      return { message: `Placard « ${p.nom} » supprimé à la prochaine ouverture de l'appli` + (n ? `, ses ${n} produit${n > 1 ? "s" : ""} rangé${n > 1 ? "s" : ""} dans « ${LOC_NAMES[to] || (places.find(x => x.id === to) || {}).nom} ».` : ".") };
+    }
+    case "move_in_pantry": {
+      const places = await placesOf(env, uh, V), to = await locArg(a.to, places);
+      if (!to) throw new Error(`to est obligatoire. Lieux : ${locsTxt(places)}`);
+      const from = await locArg(a.from, places);
+      const items = (Array.isArray(a.items) ? a.items : []).slice(0, 60).map(i => ({ nom: str(i && i.name, 80),
+        ...(i && i.food && (AL[i.food] || foods[i.food]) ? { k: i.food } : {}), ...qtyOf(i || {}) })).filter(i => i.nom);
+      if (!items.length) throw new Error("items est vide");
+      await push("move", { to, ...(from ? { from } : {}), items });
+      const hits = items.map(i => [i, pantryHit({ ...V, pantry: (V.pantry || []).filter(p => p.lieu !== to) }, i.nom, i.k, from)]);
+      const dest = LOC_NAMES[to] || (places.find(x => x.id === to) || {}).nom;
+      return { message: `Envoyé : déplacé vers « ${dest} » à la prochaine ouverture de l'appli.`,
+        trouves: hits.filter(([, h]) => h).map(([i, h]) => `${h.nom}${h.quantite ? " (" + h.quantite + ")" : ""} : ${i.g ? i.g + " g" : i.pc ? i.pc : "en entier"}`),
         introuvables: hits.filter(([, h]) => !h).map(([i]) => i.nom) };
     }
   }

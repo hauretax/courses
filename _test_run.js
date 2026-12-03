@@ -403,6 +403,48 @@ window.addEventListener("load", () => {
       must(/Retiré du placard : .*bœuf haché 5 % −200 g.*blinis −4/.test(t), "message : " + t);
       S.pantry = S.pantry.filter(p => !["xb", "xp", "xo", "xc"].includes(p.id)); delete S.lib.tplac;
     });
+    await A("placards perso : créés, remplis, hors courses s'ils sont ailleurs, mangés, déplacés, vidés, supprimés", async () => {
+      const at = new Date().toISOString(), qOf = (loc, k) => S.pantry.filter(p => p.loc === loc && p.k === k).reduce((a, p) => a + p.q, 0);
+      const homeBeef = () => S.pantry.filter(p => p.k === "boeuf" && atHome(p)).reduce((a, p) => a + pGrams(p), 0);
+      handleInbox([{ id: 40, kind: "place", data: { op: "create", id: "lbur", nom: "Bureau", e: "💼", away: true } },
+        { id: 41, kind: "pantry", data: { items: [{ nom: "Amandes", q: 200, u: "g", loc: "lbur" }, { nom: "Bœuf haché", k: "boeuf", q: 300, u: "g", loc: "lbur" }] } },
+        { id: 42, kind: "place", data: { op: "create", id: "lbur2", nom: "bureau" } }, { id: 43, kind: "place", data: { op: "create", id: "lfr", nom: "Frigo" } }]);
+      must(S.places.length === 1 && S.places[0].away && S.places[0].e === "💼", "placards : " + JSON.stringify(S.places));
+      must(S.pantry.filter(p => p.loc === "lbur").length === 2, "pas rangé au bureau : " + JSON.stringify(S.pantry.slice(-2)));
+      // Ailleurs : ni dans le stock des courses, ni dans les recettes faisables, ni pris par une recette cuisinée
+      must(stockOf("boeuf") === homeBeef() && qOf("lbur", "boeuf") === 300, "le bœuf du bureau compte pour les courses : " + stockOf("boeuf"));
+      S.tab = "courses"; S.ctab = "placard"; render();
+      must(/Bureau/.test(q(".cab-perso.cab-away").textContent) && /pas à la maison/.test(q(".cab-away").textContent) && q('[data-editplace="lbur"]'), "placard Bureau absent de l'écran");
+      // Mangé au bureau : retiré de là ; sans lieu : la maison d'abord
+      const beef0 = homeBeef();
+      handleInbox([{ id: 44, kind: "food", data: { nom: "Amandes", kcal: 180, prot: 6, g: 30, at, loc: "lbur" } },
+        { id: 45, kind: "food", data: { nom: "Bœuf haché", k: "boeuf", kcal: 140, prot: 20, g: 100, at: new Date(Date.now() + 5).toISOString() } }]);
+      must(S.pantry.find(p => p.loc === "lbur" && p.nom === "Amandes").q === 170, "amandes du bureau : " + JSON.stringify(S.pantry.filter(p => p.loc === "lbur")));
+      must(qOf("lbur", "boeuf") === 300 && homeBeef() === beef0 - 100, `bœuf : bureau ${qOf("lbur", "boeuf")}, maison ${beef0} → ${homeBeef()}`);
+      // Déplacer : 2 bananes de la maison au bureau, puis 1 de plus (rejoint les 2)
+      S.pantry.push({ id: "hb", k: "banane", q: 5, u: "pc", loc: "placard" });
+      handleInbox([{ id: 46, kind: "move", data: { to: "lbur", items: [{ nom: "bananes", k: "banane", pc: 2 }, { nom: "Caviar" }] } }]);
+      handleInbox([{ id: 47, kind: "move", data: { to: "lbur", items: [{ nom: "banane", pc: 1 }] } }]);
+      must(qOf("placard", "banane") === 2 && qOf("lbur", "banane") === 3 && S.pantry.filter(p => p.loc === "lbur" && p.k === "banane").length === 1, `bananes : maison ${qOf("placard", "banane")}, bureau ${qOf("lbur", "banane")}`);
+      // Modifier : à la maison → le bœuf compte de nouveau
+      handleInbox([{ id: 48, kind: "place", data: { op: "update", id: "lbur", nom: "Boulot", away: false } }]);
+      must(S.places[0].nom === "Boulot" && !S.places[0].away && stockOf("boeuf") === homeBeef() && homeBeef() >= 300, "update : " + JSON.stringify(S.places));
+      // Écran : modifier, vider (deux appuis), supprimer (les produits vont au Placard)
+      handleInbox([{ id: 49, kind: "place", data: { op: "update", id: "lbur", away: true } }]);
+      sheetPlace(placeOf("lbur")); q("#plempty").click();
+      must(S.pantry.some(p => p.loc === "lbur"), "vidé dès le premier appui"); q("#plempty").click();
+      must(!S.pantry.some(p => p.loc === "lbur") && placeOf("lbur"), "pas vidé : " + JSON.stringify(S.pantry.filter(p => p.loc === "lbur")));
+      handleInbox([{ id: 50, kind: "pantry", data: { items: [{ nom: "Barre protéinée", q: 5, u: "pc", loc: "lbur" }] } }]);
+      sheetPlace(placeOf("lbur")); q("#pldel").click(); q("#pldel").click();
+      must(!S.places.length && S.pantry.some(p => p.nom === "Barre protéinée" && p.loc === "placard"), "supprimer : " + JSON.stringify(S.pantry.slice(-1)));
+      // Créer depuis l'écran ; un nom déjà pris est refusé
+      sheetPlace(); q("#pln").value = "Placard"; q("#plform").requestSubmit();
+      must(!S.places.length && /déjà pris/.test(q("#plerr").textContent), "nom d'un lieu de base accepté");
+      q("#pln").value = "Cave"; q("#ple").value = "🍷"; q("#plform").requestSubmit();
+      must(S.places.length === 1 && S.places[0].nom === "Cave" && !S.places[0].away && /Cave/.test(q("#view").textContent), "création à l'écran : " + JSON.stringify(S.places));
+      must(buildView().places[0].nom === "Cave" && buildView().features.includes("places"), "résumé pour l'assistant sans les placards");
+      S.places = []; S.pantry = S.pantry.filter(p => p.id !== "hb" && p.nom !== "Barre protéinée" && p.loc !== "lbur");
+    });
     out.push("FIN"); show();
   })();
 });

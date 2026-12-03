@@ -213,7 +213,7 @@ function keyOfName(nom) {
 }
 function canMake(limit = 5) {
   const have = {}, extra = {};
-  for (const p of S.pantry) { const k = p.k || keyOfName(p.nom); if (k && (p.u === "x" || p.q > 0)) have[k] = 1; }
+  for (const p of homePantry()) { const k = p.k || keyOfName(p.nom); if (k && (p.u === "x" || p.q > 0)) have[k] = 1; } // placard.js : ce qui est à la maison
   for (const x of S.extras) { const k = keyOfName(x.nom); if (k) extra[k] = x.nom; }
   const week = new Set(weekIds()), out = [];
   for (const id of allIds()) {

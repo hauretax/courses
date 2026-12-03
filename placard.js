@@ -3,7 +3,49 @@
 
 const LOCS = [["frigo", "Frigo", "🧊"], ["congel", "Congélateur", "❄️"], ["placard", "Placard", "🗄️"], ["epices", "Épices", "🧂"]];
 const PLAT_DAYS = { frigo: 3, congel: 90 }; // conservation d'un plat maison
-function initPlacard() { S.pantry ||= []; S.plats ||= []; S.stored ||= {}; S.tickets ||= []; S.ctab ||= "liste"; }
+function initPlacard() { S.pantry ||= []; S.plats ||= []; S.stored ||= {}; S.tickets ||= []; S.ctab ||= "liste"; S.places ||= []; }
+
+// ---- Placards perso (bureau, cave, 2e frigo…) : S.places = [{ id, nom, e, away }] ----
+// away = hors de la maison (bureau, voiture…) : ce qui y est ne compte ni pour la liste de courses, ni pour les recettes
+// faisables, et une recette cuisinée à la maison n'y prend rien. On en mange quand même (journal, assistant).
+const allLocs = () => [...LOCS, ...(S.places || []).map(p => [p.id, p.nom, p.e || "📦"])];
+const locOk = l => allLocs().some(x => x[0] === l);
+const placeOf = id => (S.places || []).find(p => p.id === id);
+const atHome = p => !(placeOf(p.loc) || {}).away;
+const homePantry = () => S.pantry.filter(atHome);
+const locName = l => (allLocs().find(x => x[0] === l) || [, "Placard"])[1];
+// Un nom de placard perso ne doit pas reprendre celui d'un autre lieu (sinon l'assistant ne saurait pas lequel est lequel)
+const placeNameTaken = (nom, id) => allLocs().some(([k, n]) => k !== id && normTxt(n) === normTxt(nom))
+  || ["congelateur", "frigidaire", "refrigerateur", "epice"].includes(normTxt(nom));
+// Ce que l'assistant (ou l'appli) fait d'un placard perso. d = { op: create | update | empty | delete, id, nom, e, away, to }
+// Renvoie le message à afficher, ou "" si rien n'a changé.
+function applyPlace(d) {
+  const nom = String(d.nom || "").trim().slice(0, 40), e = String(d.e || "").trim().slice(0, 8);
+  let p = placeOf(d.id);
+  if (d.op === "create") {
+    if (p || !nom) return "";
+    const same = S.places.find(x => normTxt(x.nom) === normTxt(nom)); if (same) return "";
+    if (placeNameTaken(nom)) return "";
+    S.places.push({ id: d.id, nom, e: e || "📦", away: !!d.away });
+    return `placard « ${nom} » créé`;
+  }
+  if (!p) return "";
+  if (d.op === "update") {
+    if (nom && !placeNameTaken(nom, p.id)) p.nom = nom;
+    if (e) p.e = e;
+    if (typeof d.away === "boolean") p.away = d.away;
+    return `placard « ${p.nom} » modifié`;
+  }
+  const mine = S.pantry.filter(x => x.loc === p.id);
+  if (d.op === "empty") { S.pantry = S.pantry.filter(x => x.loc !== p.id); return `placard « ${p.nom} » vidé (${mine.length} produit${mine.length > 1 ? "s" : ""})`; }
+  if (d.op === "delete") {
+    const to = d.to && d.to !== p.id && locOk(d.to) ? d.to : "placard";
+    for (const x of mine) x.loc = to;
+    S.places = S.places.filter(x => x !== p);
+    return `placard « ${p.nom} » supprimé` + (mine.length ? `, ses produits rangés dans « ${locName(to)} »` : "");
+  }
+  return "";
+}
 const pid = () => "p" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 const isoDay = d => dateKey(d);
 const daysLeft = exp => { if (!exp) return null; const t = new Date(); t.setHours(0, 0, 0, 0); return Math.round((new Date(exp + "T00:00:00") - t) / 864e5); };
@@ -15,9 +57,10 @@ const platExp = p => isoDay(new Date(new Date(p.at).getTime() + (PLAT_DAYS[p.loc
 const pGrams = p => p.u === "pc" ? p.q * ((AL[p.k] || {}).pc || 0) : p.u === "g" ? p.q : 0;
 const pQty = p => p.u === "pc" ? `${num(p.q)} ${AL[p.k] ? "" : "pièce" + (p.q > 1 ? "s" : "")}`.trim() : p.u === "g" ? (p.q >= 1000 ? `${num(p.q / 1000)} kg` : `${Math.round(p.q)} g`) : p.q > 1 ? `×${num(p.q)}` : "";
 const pName = p => p.k && AL[p.k] ? (p.u === "pc" && p.q > 1 ? AL[p.k].np || AL[p.k].n : AL[p.k].n) : p.nom;
-const pEmoji = p => (AL[p.k] || {}).e || p.e || (LOCS.find(l => l[0] === p.loc) || [])[2] || "📦";
+const pEmoji = p => (AL[p.k] || {}).e || p.e || (allLocs().find(l => l[0] === p.loc) || [])[2] || "📦";
 
-function stockOf(k) { return k ? S.pantry.filter(p => p.k === k).reduce((a, p) => a + pGrams(p), 0) : 0; }
+// Ce qu'on a à la maison (les placards « ailleurs » ne comptent pas pour les courses ni pour les recettes)
+function stockOf(k) { return k ? homePantry().filter(p => p.k === k).reduce((a, p) => a + pGrams(p), 0) : 0; }
 // Retire w grammes de ces produits (déjà rangés : ce qui périme en premier d'abord) ; renvoie les grammes retirés
 function takeGrams(items, w) {
   let left = w;
@@ -29,9 +72,10 @@ function takeGrams(items, w) {
   }
   return w - Math.max(0, left);
 }
-// Ce qu'on mange retire sa quantité d'un aliment connu (en commençant par ce qui périme en premier)
-function useStock(k, g) {
-  const items = S.pantry.filter(p => p.k === k && pGrams(p) > 0).sort((a, b) => (a.exp || "9").localeCompare(b.exp || "9"));
+// Ce qu'on mange retire sa quantité d'un aliment connu (en commençant par ce qui périme en premier).
+// where : les produits où le prendre (défaut : à la maison ; un placard « ailleurs » : seulement lui).
+function useStock(k, g, where = atHome) {
+  const items = S.pantry.filter(p => p.k === k && pGrams(p) > 0 && where(p)).sort((a, b) => (a.exp || "9").localeCompare(b.exp || "9"));
   if (!items.length || !g) return [];
   const took = takeGrams(items, g);
   S.pantry = S.pantry.filter(p => p.u === "x" || p.q > 0.05);
@@ -44,7 +88,7 @@ function useStock(k, g) {
 // compté à l'unité (×3) ou en pièces sans poids : les pièces de la recette, si elle compte en pièces ; sans quantité : il reste.
 function useIngredient(g, f) {
   if (g.free || g.off || !(f > 0)) return [];
-  const nom = nameOf(g), found = pantryMatches(nom, g.k);
+  const nom = nameOf(g), found = pantryMatches(nom, g.k).filter(atHome); // une recette se cuisine à la maison
   const same = g.k ? found.filter(p => (p.k || keyOfName(p.nom)) === g.k) : [];
   const items = same.length ? same : found.filter(p => !(p.k && AL[p.k]) && !keyOfName(p.nom));
   if (!items.length) return [];
@@ -62,13 +106,15 @@ function addPlat(p) { S.plats.push({ id: pid(), at: new Date().toISOString(), ..
 
 // ---- Ce qu'on mange (journal, assistant) sort du placard ----
 // Les produits du placard qui correspondent à un aliment : même aliment connu (clé), sinon un nom contenu dans l'autre,
-// mots entiers, au singulier (« yaourt nature » retrouve « Yaourts nature »)
+// mots entiers, au singulier (« yaourt nature » retrouve « Yaourts nature »).
+// loc : seulement les produits de ce lieu ; sinon ceux de la maison d'abord, puis ceux des placards « ailleurs ».
 const singTxt = s => normTxt(s).replace(/([a-z]{3,})[sx]\b/g, "$1");
-function pantryMatches(nom, k) {
+function pantryMatches(nom, k, loc) {
   k = k && AL[k] ? k : keyOfName(nom);
   const n = ` ${singTxt(nom)} `;
   const byName = p => { const m = singTxt(pName(p)); return m.length >= 3 && (n.includes(` ${m} `) || ` ${m} `.includes(n)); };
-  return S.pantry.filter(p => (k && (p.k || keyOfName(p.nom)) === k) || byName(p)).sort((a, b) => (a.exp || "9").localeCompare(b.exp || "9"));
+  return S.pantry.filter(p => (!loc || p.loc === loc) && ((k && (p.k || keyOfName(p.nom)) === k) || byName(p)))
+    .sort((a, b) => (atHome(b) - atHome(a)) || (a.exp || "9").localeCompare(b.exp || "9"));
 }
 // Un produit « sans quantité » (ajouté sans poids ni nombre) : on ne sait pas s'il en reste après en avoir mangé
 const pUnknown = p => p.u === "x" && !(p.q > 1);
@@ -79,7 +125,7 @@ function eatsWhole(nom, p) {
   const n = bareTxt(nom), a = AL[p.k] || {};
   return n.trim().length >= 3 && [pName(p), p.nom, a.n, a.np].some(x => x && bareTxt(x).includes(n));
 }
-// Retire du placard ce qui a été mangé. e = { nom, k, g (grammes), pc (pièces), kcal, fin (le produit est fini) }.
+// Retire du placard ce qui a été mangé. e = { nom, k, g (grammes), pc (pièces), kcal, fin (le produit est fini), loc (où il était, facultatif) }.
 //  - fin : le produit sort en entier ;
 //  - compté en grammes ou en pièces : la quantité mangée est retirée, comme pour une recette (useStock) ;
 //    sans grammes ni pièces, elle est estimée d'après les kcal, si c'est bien ce produit qui a été mangé (eatsWhole) ;
@@ -87,11 +133,11 @@ function eatsWhole(nom, p) {
 //  - sans quantité : il reste, sauf s'il est fini.
 // Renvoie ce qui a été retiré (produits d'avant + d = quantité retirée), pour l'affichage et pour annuler ; [] si rien n'a bougé.
 function eatFromPantry(e) {
-  const p = pantryMatches(e.nom, e.k)[0]; if (!p) return [];
+  const p = pantryMatches(e.nom, e.k, e.loc)[0]; if (!p) return [];
   const before = new Map(S.pantry.map(x => [x.id, { ...x }])), a = AL[p.k] || {}, whole = eatsWhole(e.nom, p);
   const g = e.g > 0 ? e.g : e.pc > 0 && a.pc ? e.pc * a.pc : whole && e.kcal > 0 && a.k > 0 ? e.kcal * 100 / a.k : 0;
   if (e.fin) p.q = 0;
-  else if (p.k && pGrams(p) > 0) { if (g) useStock(p.k, g); }
+  else if (p.k && pGrams(p) > 0) { if (g) useStock(p.k, g, atHome(p) ? atHome : x => x.loc === p.loc); } // pris là où est le produit
   else if (p.u === "g") p.q = Math.max(0, p.q - (e.g > 0 ? e.g : 0));
   else if (!pUnknown(p) && (e.pc > 0 || whole)) p.q = Math.max(0, p.q - (e.pc > 0 ? e.pc : 1));
   S.pantry = S.pantry.filter(x => x.u === "x" ? x.q > 0 : x.q > 0.05);
@@ -116,7 +162,8 @@ function pantryPickHTML(e, cur) {
   const ch = t.length ? [["eat", `Retirer ce que je mange (−${p.u === "g" ? Math.round(d) + " g" : num(d)})`], ["fin", "Fini, tout retirer"], ["no", "Pas du placard"]]
     : [["no", "Il en reste"], ["fin", "Fini, je le retire"]];
   cur = ch.some(c => c[0] === cur) ? cur : ch[0][0];
-  return `<p class="sub">🗄️ Au placard : ${pEmoji(p)} ${esc(pName(p))}${pQty(p) ? " · " + esc(pQty(p)) : ""}</p>
+  const where = placeOf(p.loc) ? `${placeOf(p.loc).e || "📦"} ${esc(placeOf(p.loc).nom)}` : "🗄️ Au placard";
+  return `<p class="sub">${where} : ${pEmoji(p)} ${esc(pName(p))}${pQty(p) ? " · " + esc(pQty(p)) : ""}</p>
     <div class="chips" id="panpick">${ch.map(([v, l]) => `<button type="button" data-pan="${v}" class="${v === cur ? "cur" : ""}">${l}</button>`).join("")}</div>`;
 }
 
@@ -138,13 +185,35 @@ function addToPantry(items) {
     const nom = String(i.nom || "").trim(); if (!nom) continue;
     const k = i.k && AL[i.k] ? i.k : keyOfName(nom), a = AL[k] || {};
     const g = i.u === "pc" && a.pc ? i.q * a.pc : i.u === "g" ? i.q : 0;
-    const p = { ...productOf(nom, k, g), ...(LOCS.some(l => l[0] === i.loc) ? { loc: i.loc } : {}), ...(i.exp ? { exp: i.exp } : {}) };
-    if (!k && i.q > 1) p.q = i.q;
+    const p = { ...productOf(nom, k, g), ...(locOk(i.loc) ? { loc: i.loc } : {}), ...(i.exp ? { exp: i.exp } : {}) };
+    if (!k && i.u === "g" && i.q > 0) Object.assign(p, { q: i.q, u: "g" }); // aliment inconnu en grammes : 200 g d'amandes, pas « ×200 »
+    else if (!k && i.q > 1) p.q = i.q;
     S.pantry.push(p); n++;
     const li = list.find(x => k ? (x.extra ? keyOfName(x.nom) : x.id.slice(2)) === k : normTxt(x.nom) === normTxt(nom));
     if (li) { S.have ||= {}; S.have[li.id] = p.id; }
   }
   return n;
+}
+// Déplacer des produits d'un lieu à un autre (2 bananes de la maison au bureau). items = [{ nom, k, g, pc }] ;
+// sans g ni pc, le produit part en entier. from : lieu d'origine (défaut : la maison d'abord). Renvoie { moved: [noms], miss: [noms] }.
+function moveInPantry(items, to, from) {
+  const moved = [], miss = [];
+  if (!locOk(to)) return { moved, miss: (items || []).map(i => i.nom) };
+  for (const i of items || []) {
+    const p = pantryMatches(i.nom, i.k, from).find(x => x.loc !== to); if (!p) { miss.push(i.nom); continue; }
+    const per = p.u === "pc" ? (AL[p.k] || {}).pc || 0 : 1;
+    // La quantité à déplacer, dans l'unité du produit
+    let q = p.q;
+    if (p.u === "g" && (i.g > 0 || i.pc > 0 && (AL[p.k] || {}).pc)) q = i.g > 0 ? i.g : i.pc * AL[p.k].pc;
+    else if (p.u === "pc" && (i.pc > 0 || i.g > 0 && per)) q = i.pc > 0 ? i.pc : i.g / per;
+    else if (p.u === "x" && i.pc > 0 && p.q > 1) q = i.pc;
+    q = Math.min(p.q, Math.round(q * 10) / 10);
+    const there = S.pantry.find(x => x.loc === to && x.u === p.u && (p.k ? x.k === p.k : !x.k && normTxt(x.nom) === normTxt(p.nom)) && (x.exp || null) === (p.exp || null));
+    if (q >= p.q) { if (there) { there.q = Math.round((there.q + p.q) * 10) / 10; S.pantry = S.pantry.filter(x => x !== p); } else p.loc = to; }
+    else { p.q = Math.round((p.q - q) * 10) / 10; if (there) there.q = Math.round((there.q + q) * 10) / 10; else S.pantry.push({ ...p, id: pid(), q, loc: to }); }
+    moved.push(pName(p));
+  }
+  return { moved, miss };
 }
 // « Déjà au placard » sur un article de la liste : il sort des courses sans passer par le panier, et entre au placard
 // avec la quantité prévue (pour que les recettes la retirent ensuite). S.have garde le produit créé, pour pouvoir annuler.
@@ -210,19 +279,23 @@ function renderPlacard() {
   h += `<div class="cab cab-plats"><div class="cabhead"><span>🍱 Plats de côté</span><button class="plus" data-addplat aria-label="Ajouter un plat">+</button></div>
     ${shelves(plats, "Aucun plat d'avance")}</div>`;
 
-  for (const [loc, nom, e] of LOCS) {
-    const items = S.pantry.filter(p => p.loc === loc).sort((a, b) => (a.exp || "9").localeCompare(b.exp || "9"));
+  for (const [loc, nom, e] of allLocs()) {
+    const items = S.pantry.filter(p => p.loc === loc).sort((a, b) => (a.exp || "9").localeCompare(b.exp || "9")), pl = placeOf(loc);
     const tiles = items.map(p => { const d = daysLeft(p.exp); return `<button class="jar ${expCls(d)}" data-p="${p.id}">
         <span class="je">${pEmoji(p)}</span><span class="jn">${esc(pName(p))}</span><span class="jq">${esc(pQty(p))}</span>${d != null ? `<span class="jx">${dlTxt(d)}</span>` : ""}</button>`; });
-    h += `<div class="cab cab-${loc}"><div class="cabhead"><span>${e} ${nom} <small>${items.length || ""}</small></span><button class="plus" data-addp="${loc}" aria-label="Ajouter">+</button></div>
+    h += `<div class="cab ${pl ? "cab-perso" + (pl.away ? " cab-away" : "") : "cab-" + loc}"><div class="cabhead"><span>${esc(e)} ${esc(nom)} <small>${items.length || ""}${pl && pl.away ? " · pas à la maison" : ""}</small></span>
+      <span>${pl ? `<button class="plus" data-editplace="${loc}" aria-label="Modifier ce placard">✏️</button> ` : ""}<button class="plus" data-addp="${loc}" aria-label="Ajouter">+</button></span></div>
       ${shelves(tiles, "vide")}</div>`;
   }
+  h += `<button class="wide" id="newplace" style="margin-top:14px">＋ Nouveau placard (bureau, cave, 2e frigo…)</button>`;
   h += `<p class="sub" style="text-align:center">Astuce : dans « À acheter », le bouton « Ranger » met tes achats cochés ici.</p>`;
   $("#view").innerHTML = h;
   $("#view").onclick = e => {
     const sg = e.target.closest("[data-seg]");
     if (sg) { S.ctab = sg.dataset.seg; save(); return render(); }
     const ap = e.target.closest("[data-addp]"); if (ap) return sheetProduit(null, ap.dataset.addp);
+    const ep = e.target.closest("[data-editplace]"); if (ep) return sheetPlace(placeOf(ep.dataset.editplace));
+    if (e.target.closest("#newplace")) return sheetPlace();
     const p = e.target.closest("[data-p]"); if (p) return sheetProduit(S.pantry.find(x => x.id === p.dataset.p));
     if (e.target.closest("[data-addplat]")) return sheetPlat();
     const pl = e.target.closest("[data-plat]"); if (pl) return sheetPlat(S.plats.find(x => x.id === pl.dataset.plat));
@@ -240,7 +313,7 @@ function sheetProduit(p, loc0, pre = "") {
       <datalist id="plist">${Object.values(AL).map(a => `<option value="${esc(a.n)}">`).join("")}</datalist>
       <div class="two"><input id="pq" type="number" inputmode="decimal" step="any" placeholder="Quantité" value="${p.q}">
         <select id="pu"><option value="g">g</option><option value="pc">pièce(s)</option><option value="x">unité(s)</option></select></div>
-      <div class="chips" id="ploc">${LOCS.map(([k, n, e]) => `<button type="button" data-loc="${k}" class="${p.loc === k ? "cur" : ""}">${e} ${n}</button>`).join("")}</div>
+      <div class="chips" id="ploc">${allLocs().map(([k, n, e]) => `<button type="button" data-loc="${k}" class="${p.loc === k ? "cur" : ""}">${esc(e)} ${esc(n)}</button>`).join("")}</div>
       <label class="sub">Date de péremption (facultatif)</label>
       <div class="two"><input id="pe" type="date" value="${p.exp || ""}"></div>
       <div class="quick">${[["+3 j", 3], ["+1 sem.", 7], ["+1 mois", 30], ["+6 mois", 182]].map(([l, n]) => `<button type="button" data-exp="${plus(n)}">${l}</button>`).join("")}<button type="button" data-exp="">Aucune</button></div>
@@ -253,6 +326,7 @@ function sheetProduit(p, loc0, pre = "") {
     $("#pn").oninput = () => {
       const k = keyOf($("#pn").value); if (!k || !isNew) return;
       $("#pu").value = AL[k].pc >= 20 ? "pc" : "g";
+      if (placeOf(loc0)) return; // ajouté dans un placard perso : il y reste
       p.loc = AL[k].loc; document.querySelectorAll("#ploc button").forEach(b => b.classList.toggle("cur", b.dataset.loc === p.loc));
     };
     $("#sheet").onclick = e => {
@@ -268,6 +342,38 @@ function sheetProduit(p, loc0, pre = "") {
       Object.assign(p, { k: k || null, nom: k ? undefined : $("#pn").value.trim(), q: +$("#pq").value || 1, u: $("#pu").value, exp: $("#pe").value || null });
       if (isNew) S.pantry.push(p); else S.pantry[S.pantry.findIndex(y => y.id === p.id)] = p;
       save(); closeSheet(); render(); buzz();
+    };
+  });
+}
+
+// Créer ou modifier un placard perso : nom, emoji, à la maison ou ailleurs ; le vider ; le supprimer (ses produits vont au Placard)
+function sheetPlace(pl) {
+  const isNew = !pl, n = pl ? S.pantry.filter(x => x.loc === pl.id).length : 0;
+  let away = pl ? !!pl.away : false;
+  openSheet(`<h3>${isNew ? "Nouveau placard" : `${esc(pl.e || "📦")} ${esc(pl.nom)}`}</h3>
+    <form id="plform" class="qform">
+      <div class="two"><input id="pln" placeholder="Nom (ex. Bureau, Cave, Frigo du garage)" value="${esc(pl ? pl.nom : "")}" maxlength="40" required autocomplete="off">
+        <input id="ple" maxlength="4" value="${esc(pl ? pl.e || "📦" : "📦")}" aria-label="Emoji" style="max-width:70px"></div>
+      <div class="chips" id="plaway"><button type="button" data-away="0" class="${away ? "" : "cur"}">🏠 À la maison</button><button type="button" data-away="1" class="${away ? "cur" : ""}">🚶 Ailleurs (bureau, voiture…)</button></div>
+      <p class="sub">Ailleurs : ce qui y est ne compte pas pour la liste de courses ni pour les recettes faisables, et une recette cuisinée n'y prend rien.</p>
+      <p class="sub" id="plerr" style="color:#d33"></p>
+      ${isNew ? "" : `<div class="two"><button type="button" id="plempty"${n ? "" : " disabled"}>🧹 Vider${n ? ` (${n})` : ""}</button><button type="button" id="pldel">🗑️ Supprimer</button></div>`}
+      <button class="primary wide">${isNew ? "Créer" : "Enregistrer"}</button>
+    </form>`, () => {
+    if (isNew) $("#pln").focus();
+    const done = msg => { save(); closeSheet(); render(); buzz(); if (msg) toast(msg); };
+    $("#sheet").onclick = e => {
+      const a = e.target.closest("[data-away]");
+      if (a) { away = a.dataset.away === "1"; document.querySelectorAll("#plaway button").forEach(b => b.classList.toggle("cur", b === a)); }
+      const sure = b => { if (b.dataset.sure) return true; b.dataset.sure = 1; b.textContent = "Sûr ? Appuie encore"; return false; }; // 1er appui : demande, 2e : fait
+      if (e.target.id === "plempty" && sure(e.target)) done(applyPlace({ op: "empty", id: pl.id }));
+      if (e.target.id === "pldel" && sure(e.target)) done(applyPlace({ op: "delete", id: pl.id }));
+    };
+    $("#plform").onsubmit = e => {
+      e.preventDefault();
+      const nom = $("#pln").value.trim(), em = $("#ple").value.trim();
+      if (placeNameTaken(nom, pl && pl.id)) { $("#plerr").textContent = "Ce nom est déjà pris par un autre lieu."; return; }
+      done(isNew ? applyPlace({ op: "create", id: "l" + pid().slice(1), nom, e: em, away }) : applyPlace({ op: "update", id: pl.id, nom, e: em, away }));
     };
   });
 }

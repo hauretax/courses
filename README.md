@@ -7,7 +7,7 @@ Tu choisis ce que tu cuisines cette semaine, l'appli s'occupe du reste :
 
 - 🛒 **Liste de courses calculée toute seule** à partir des recettes de la semaine, moins ce que tu as déjà au placard, rangée par rayon.
 - 👩‍🍳 **Mode cuisine pas à pas** : ingrédients à cocher, étapes avec minuteurs, écran qui reste allumé, portions ajustables.
-- 🗄️ **Placard virtuel** (frigo, congélateur, placard, épices) avec les dates limites et les portions de plats mises de côté.
+- 🗄️ **Placard virtuel** (frigo, congélateur, placard, épices, et tes placards perso : bureau, cave…) avec les dates limites et les portions de plats mises de côté. Un placard « pas à la maison » ne compte pas pour la liste de courses.
 - 📓 **Journal des calories et des protéines**, avec recherche d'aliments et scan de codes-barres (Open Food Facts).
 - 🧾 **Tickets de caisse** : les prix saisis donnent le coût réel de chaque recette et de chaque portion.
 - 🌍 **Recettes partagées** : tout le monde peut écrire une recette et l'offrir au catalogue commun.
@@ -36,6 +36,8 @@ Dans l'appli : ⚙️ › *Connecter un assistant* › *Activer*, puis copie le 
 | `propose_week` | Propose le programme de la semaine ; la personne l'accepte dans l'appli |
 | `set_goals`, `log_food` | Change les objectifs, note un repas dans le journal (et le retire du placard s'il en vient) |
 | `remove_from_pantry` | Retire du placard un produit fini, jeté ou mangé hors journal |
+| `manage_place` | Crée, renomme, vide ou supprime un placard perso (bureau, cave…), à la maison ou ailleurs |
+| `move_in_pantry` | Déplace des produits d'un lieu à un autre (des bananes de la maison au bureau) |
 
 Ce que l'assistant écrit arrive dans l'appli à sa prochaine ouverture. Une semaine proposée n'est jamais lancée sans l'accord de la personne.
 

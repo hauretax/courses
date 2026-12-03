@@ -115,6 +115,8 @@ function buildView() {
         kcal_portion: c.kcalP, prot_portion: c.protP, duree_min: c.min, ...(c.prix ? { cout: c.prix } : {}) })) },
     shopping: safe(() => groups().map(r => ({ rayon: r.rayon, articles: r.items.filter(i => !S.checked[i.id]).map(i => i.nom + (i.qte ? " : " + i.qte : "")) })).filter(r => r.articles.length), []),
     pantry: S.pantry.map(p => ({ nom: pName(p), quantite: pQty(p), lieu: p.loc, ...(p.exp ? { limite: p.exp } : {}), ...(p.k ? { cle: p.k } : {}) })),
+    places: (S.places || []).map(p => ({ id: p.id, nom: p.nom, emoji: p.e, a_la_maison: !p.away })),
+    features: ["places"], // ce que cette version de l'appli sait recevoir (le serveur refuse le reste aux versions plus anciennes)
     extras: S.extras.map(x => ({ nom: x.nom, ...(x.qte ? { quantite: x.qte } : {}), achete: !!(S.checked[x.id] || S.stored[x.id]) })),
     canMake: safe(() => canMake(15).map(x => ({ id: x.id, nom: getR(x.id).nom, on_a: x.got.map(k => (AL[k] || {}).n || k), il_manque: x.miss.map(k => (AL[k] || {}).n || k) })), []),
     dishes: S.plats.map(p => ({ nom: p.nom, portions: p.n, lieu: p.loc, a_manger_avant: platExp(p), kcal_portion: p.kcalP, ...(p.rid ? { id_recette: p.rid } : {}) })),
@@ -199,13 +201,13 @@ function handleInbox(items) {
         let at = d.at; while (S.food.some(f => f.at === at)) at = new Date(new Date(at).getTime() + 1).toISOString(); // l'heure sert d'identifiant
         const h = new Date(at).getHours();
         // Ce qui vient de la maison sort du placard (d.out : mangé ailleurs)
-        const took = d.out ? [] : eatFromPantry({ nom: d.nom, k: d.k, g: d.g, pc: d.pc, kcal: d.kcal, fin: d.fin });
+        const took = d.out ? [] : eatFromPantry({ nom: d.nom, k: d.k, g: d.g, pc: d.pc, kcal: d.kcal, fin: d.fin, loc: locOk(d.loc) ? d.loc : null });
         S.food.push({ nom: d.nom, kcal: d.kcal, prot: d.prot, meal: d.meal || (h < 10.5 ? "petitdej" : h < 15 ? "dejeuner" : h < 18 ? "collation" : "diner"), at, ...(took.length ? { took } : {}) });
         msgs.push("+ " + d.kcal + " kcal au journal" + (took.length ? ", retiré du placard : " + tookTxt(took) : ""));
       } else if (kind === "unpantry") { // fini, jeté, mangé hors journal : sans quantité, le produit sort en entier
         const took = [], miss = [];
         for (const it of d.items || []) {
-          const t = eatFromPantry({ nom: it.nom, k: it.k, g: it.g, pc: it.pc, fin: !(it.g > 0 || it.pc > 0) });
+          const t = eatFromPantry({ nom: it.nom, k: it.k, g: it.g, pc: it.pc, fin: !(it.g > 0 || it.pc > 0), loc: locOk(d.loc) ? d.loc : null });
           if (t.length) took.push(...t); else miss.push(it.nom);
         }
         if (took.length) msgs.push("retiré du placard : " + tookTxt(took));
@@ -226,6 +228,12 @@ function handleInbox(items) {
       } else if (kind === "pantry") {
         const n = addToPantry(d.items);
         if (n) msgs.push(`${n} produit${n > 1 ? "s" : ""} au placard`);
+      } else if (kind === "place") { // placard perso créé, modifié, vidé ou supprimé
+        const m = applyPlace(d); if (m) msgs.push(m);
+      } else if (kind === "move") { // produits déplacés d'un lieu à un autre
+        const r = moveInPantry(d.items, d.to, locOk(d.from) ? d.from : null);
+        if (r.moved.length) msgs.push(`${r.moved.join(", ")} → ${locName(d.to)}`);
+        if (r.miss.length) msgs.push("pas au placard : " + r.miss.join(", "));
       } else if (kind === "receipt") {
         msgs.push(applyReceipt(d));
       } else if (kind === "week") {
