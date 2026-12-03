@@ -232,9 +232,10 @@ window.addEventListener("load", () => {
       sheetAssistant(); must(q("#aon") && !q("#murl"), "le lien ne doit apparaître qu'après activation"); closeSheet();
       sheetData(); must(q("#dimp") && q("#dcode"), "fiche données incomplète"); closeSheet();
     });
-    await A("assistant : recette, objectifs, repas et semaine proposée arrivent dans l'appli", async () => {
+    await A("assistant : recette, objectifs, repas et semaine (lancée sans validation) arrivent dans l'appli", async () => {
       const rec = { nom: "Tofu brocoli", emoji: "🥦", n: 2, temps: "20 min", types: ["proteine", "legumes"], kcal: 200, prot: 20,
         ingredients: [[200, "g", "atofu"], [300, "g", "brocoli"], "sel"], etapes: ["Dore le tofu."], alim: { atofu: { n: "tofu ferme", k: 140, p: 15, loc: "frigo", e: "🧊", ray: "Crèmerie et frais" } } };
+      S.extras.push({ id: "xkeep", nom: "Amandes (bureau)", qte: "200 g", rayon: "Épicerie" }, { id: "xgone", nom: "Lessive", qte: "", rayon: "Divers" }); S.checked.xgone = true;
       handleInbox([{ id: 1, kind: "recipe", data: { id: "rbot1", recipe: rec } }, { id: 2, kind: "goals", data: { protJour: 150 } },
         { id: 3, kind: "food", data: { nom: "Kebab", kcal: 800, prot: 35, meal: null, at: new Date().toISOString() } },
         { id: 4, kind: "week", data: { items: [{ recette: "rbot1", n: 4 }, { recette: "chili", n: 5 }, { recette: "inconnue", n: 2 }], goal: 9, note: "Semaine test" } }]);
@@ -242,11 +243,10 @@ window.addEventListener("load", () => {
       must(D.protJour === 150 && D.kcalJour === 2300, "objectifs : " + D.kcalJour + " / " + D.protJour);
       must(S.food.some(f => f.nom === "Kebab" && f.meal), "repas absent du journal");
       must(S.acks.length === 4, "accusés de réception : " + S.acks);
-      must(S.proposal && q("#pgo2") && /Semaine test/.test(q("#sheet").textContent), "proposition non affichée");
-      q("#plater").click(); must(S.proposal, "« Plus tard » ne doit pas effacer la proposition");
-      showProposal(); q("#pgo2").click();
-      must(!S.proposal && D.semaine.length === 9 && S.goal === 9, "semaine non lancée : " + D.semaine.length);
+      must(!S.proposal && !q("#pgo2") && D.semaine.length === 9 && S.goal === 9, "semaine non lancée tout de suite : " + D.semaine.length);
       must(D.courses.flatMap(r => r.items).some(i => i[0] === "g_atofu" && i[4] === 400), "courses : tofu absent ou mal compté");
+      must(S.extras.some(x => x.id === "xkeep") && !S.extras.some(x => x.id === "xgone"), "articles à la main : " + JSON.stringify(S.extras));
+      S.extras = S.extras.filter(x => x.id !== "xkeep");
     });
     await A("assistant : 🔄 (hors ligne : message clair, puis 15 s d'attente) et recette reçue qui glisse", async () => {
       must(q("#sync").hidden, "🔄 visible alors que l'assistant n'est pas connecté");
@@ -444,6 +444,36 @@ window.addEventListener("load", () => {
       must(S.places.length === 1 && S.places[0].nom === "Cave" && !S.places[0].away && /Cave/.test(q("#view").textContent), "création à l'écran : " + JSON.stringify(S.places));
       must(buildView().places[0].nom === "Cave" && buildView().features.includes("places"), "résumé pour l'assistant sans les placards");
       S.places = []; S.pantry = S.pantry.filter(p => p.id !== "hb" && p.nom !== "Barre protéinée" && p.loc !== "lbur");
+    });
+    await A("assistant : plat ajouté à la semaine sans tout relancer ; pas trouvé au magasin : retiré de la liste", async () => {
+      const items = () => D.courses.flatMap(r => r.items), n0 = D.semaine.length;
+      const one = items().find(i => i[3] && i[0] !== "g_brocoli"); S.checked[one[0]] = true;
+      S.extras.push({ id: "xam", nom: "Amandes ou noix de cajou nature (bureau)", qte: "200 g", rayon: "Épicerie" });
+      handleInbox([{ id: 60, kind: "weekadd", data: { items: [{ recette: "rbot1", n: 2 }, { recette: "inconnue", n: 3 }] } }]);
+      must(D.semaine.length === n0 + 2 && S.checked[one[0]] && S.extras.some(x => x.id === "xam"), "ajout : la semaine a été relancée (" + n0 + " → " + D.semaine.length + ")");
+      must(items().some(i => i[0] === "g_atofu" && i[4] === 600), "tofu pas recompté : " + JSON.stringify(items().find(i => i[0] === "g_atofu")));
+      // Pas trouvé : l'assistant retire le brocoli (article d'une recette) et les amandes (ajoutées à la main)
+      handleInbox([{ id: 61, kind: "unlist", data: { items: ["brocoli", "amandes", "caviar"] } }]);
+      const ids = () => groups().flatMap(r => r.items).map(i => i.id);
+      must(!ids().includes("g_brocoli") && !ids().includes("xam") && S.miss.g_brocoli && S.miss.xam && S.extras.some(x => x.id === "xam"), "pas retirés (ou supprimés) : " + JSON.stringify(S.miss) + " " + JSON.stringify(S.extras));
+      must(buildView().missing.some(x => /brocoli/i.test(x)) && !buildView().shopping.some(r => r.articles.some(a => /brocoli/i.test(a))), "résumé pour l'assistant");
+      // À l'écran : ✕ sur un article de recette, puis « Remettre »
+      S.tab = "courses"; S.ctab = "liste"; render();
+      const x = q('[data-miss="g_atofu"]'); must(x, "pas de ✕ sur les articles des recettes"); x.click();
+      must(!ids().includes("g_atofu") && /Pas trouvés · 3/.test(q("#view").textContent) && qa("[data-unmiss]").length === 3, "✕ : " + q("#view").textContent.slice(-300));
+      // ✕ touché par erreur : remis seul, les autres restent dans « Pas trouvés »
+      q('[data-unmiss="g_atofu"]').click();
+      must(ids().includes("g_atofu") && !ids().includes("g_brocoli") && qa("[data-unmiss]").length === 2, "« Remettre » d'un article : " + JSON.stringify(S.miss));
+      // Un article ajouté à la main n'est plus jamais effacé par ✕ : il se remet aussi
+      q('[data-miss="xmx"]') || S.extras.push({ id: "xmx", nom: "Dentifrice test", qte: "", rayon: "Divers" }); render();
+      q('[data-miss="xmx"]').click(); must(S.extras.some(x => x.id === "xmx") && !ids().includes("xmx"), "ajout à la main effacé par ✕");
+      q('[data-unmiss="xmx"]').click(); must(ids().includes("xmx"), "ajout à la main pas remis");
+      // L'assistant redemande un article pas trouvé : il revient, sans doublon
+      handleInbox([{ id: 62, kind: "items", data: { items: [{ nom: "Amandes ou noix de cajou nature (bureau)", qte: "200 g", rayon: "Épicerie" }] } }]);
+      must(ids().includes("xam") && S.extras.filter(x => /amandes ou noix/i.test(x.nom)).length === 1, "redemandé : " + JSON.stringify(S.extras));
+      q("#unmiss") || render(); S.miss.g_atofu = 1; render(); q("#unmiss").click();
+      must(ids().includes("g_atofu") && ids().includes("g_brocoli") && !Object.keys(S.miss).length, "« Tout remettre » n'a rien remis");
+      S.extras = S.extras.filter(x => !["xmx", "xam"].includes(x.id));
     });
     out.push("FIN"); show();
   })();

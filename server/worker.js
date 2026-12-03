@@ -179,10 +179,11 @@ async function api(req, env, path) {
 
 // ---------- MCP ----------
 const INSTRUCTIONS = `Tu es relié à l'appli « Courses & recettes » d'une personne : liste de courses, recettes avec mode cuisine, placard, journal des calories et protéines.
-Tu lis une copie de ses données, envoyée par son appli (get_profile indique de quand elle date). Ce que tu écris (recette, semaine proposée, objectifs, aliment mangé, produit retiré du placard) arrive dans son appli à sa prochaine ouverture ; une semaine proposée n'est lancée que si la personne l'accepte dans l'appli.
+Tu lis une copie de ses données, envoyée par son appli (get_profile indique de quand elle date). Ce que tu écris (recette, semaine, objectifs, aliment mangé, produit retiré du placard) arrive dans son appli à sa prochaine ouverture ; la semaine envoyée avec propose_week y est lancée tout de suite, sans validation, et la liste de courses suit.
 Pour préparer une semaine : get_profile (objectifs, goûts, notes), get_pantry (ce qu'il y a déjà, à utiliser d'abord), search_recipes, puis propose_week. S'il manque une recette, crée-la avec create_recipe (après list_foods pour utiliser les aliments connus : c'est ce qui permet le calcul des calories et la liste de courses).
 Pour une idée de repas avec ce qu'il y a : get_pantry (placard, articles ajoutés à la main à la liste, recettes déjà faisables) ; si rien ne va, crée une recette.
-Il manque un ingrédient au magasin : replace_ingredient (une variante de la recette prend sa place dans la semaine, la liste se met à jour). Un article hors recette (dentifrice, jambon…) : add_to_list.
+Ajouter un plat à la semaine en cours sans la relancer : add_to_week.
+Il manque un ingrédient au magasin : replace_ingredient (une variante de la recette prend sa place dans la semaine, la liste se met à jour), ou remove_from_list pour juste le retirer de la liste. Un article hors recette (dentifrice, jambon…) : add_to_list.
 Une photo du frigo, du placard ou des courses : reconnais les produits puis add_to_pantry (avec la clé list_foods quand c'est un aliment connu).
 Ticket de caisse : read_receipt pour voir la photo, puis save_receipt avec chaque ligne (les prix servent au coût des recettes, les articles vont au placard).
 Ce que la personne mange : log_food le note au journal et le retire aussi du placard (donne food quand c'est un aliment connu, grams ou pieces pour la quantité mangée, finished: true si le paquet ou la boîte est fini, from_pantry: false si ça ne vient pas de chez elle : restaurant, chez quelqu'un). Un produit fini, jeté ou périmé sans repas à noter : remove_from_pantry.
@@ -212,13 +213,18 @@ const TOOLS = [
       steps: P("array", "Étapes, dans l'ordre", { items: { type: "object", required: ["text"], properties: { text: P("string", "Ce qu'il faut faire, avec les signes de cuisson à surveiller"), timer_min: P("number", "Minuteur en minutes, si utile") } } }),
       new_foods: P("array", "Aliments absents de list_foods", { items: NEW_FOOD }),
       share: P("boolean", "true pour la publier aussi dans le catalogue public (seulement si la personne le demande)") } } },
-  { name: "propose_week", description: "Propose le programme de la semaine : des recettes et un nombre de portions pour chacune. La personne voit la proposition dans son appli et l'accepte ou non ; la liste de courses est alors calculée, moins ce qu'elle a déjà.",
+  { name: "propose_week", description: "Lance le programme de la semaine : des recettes et un nombre de portions pour chacune. Il est appliqué dans l'appli à sa prochaine ouverture, sans validation : il remplace la semaine en cours et la liste de courses est recalculée, moins ce que la personne a déjà (les articles ajoutés à la main et pas encore achetés restent). Pour ajouter un plat à la semaine en cours : add_to_week.",
     inputSchema: { type: "object", required: ["items"], properties: {
       items: P("array", "Plats de la semaine", { items: { type: "object", required: ["recipe_id", "portions"], properties: { recipe_id: P("string", ""), portions: P("integer", "Portions à manger dans la semaine") } } }),
       meals: P("integer", "Nombre de repas à couvrir (défaut : celui du profil)"), note: P("string", "Un mot d'explication affiché avec la proposition") } } },
   { name: "add_to_list", description: "Ajoute des articles à la liste de courses, hors recettes (dentifrice, pain de mie, jambon…). Ils arrivent dans l'appli à sa prochaine ouverture ; un article déjà dans la liste n'est pas ajouté deux fois.",
     inputSchema: { type: "object", required: ["items"], properties: { items: P("array", "Articles", { items: { type: "object", required: ["name"], properties: {
       name: P("string", "L'article, ex. « Gruyère râpé »"), qty: P("string", "Quantité, ex. « 2 paquets », « 500 g »"), aisle: P("string", "Rayon", { enum: RAYS }) } } }) } } },
+  { name: "remove_from_list", description: "Retire des articles de la liste de courses : pas trouvés au magasin, plus envie, déjà achetés ailleurs. Ils passent dans « Pas trouvés », en bas de la liste, d'où la personne peut les remettre (ou toi avec add_to_list), jusqu'à la semaine suivante. Pour adapter la recette à la place : replace_ingredient. Arrive dans l'appli à sa prochaine ouverture.",
+    inputSchema: { type: "object", required: ["items"], properties: { items: P("array", "Articles, tels qu'ils apparaissent dans get_week (courses)", { items: { type: "object", required: ["name"], properties: { name: P("string", "L'article") } } }) } } },
+  { name: "add_to_week", description: "Ajoute des plats à la semaine en cours, sans la relancer : leurs ingrédients s'ajoutent à la liste de courses (moins ce qu'il y a au placard) et le reste de la liste ne bouge pas (cases cochées comprises). Sans semaine en cours, c'est comme propose_week. Arrive dans l'appli à sa prochaine ouverture.",
+    inputSchema: { type: "object", required: ["items"], properties: {
+      items: P("array", "Plats à ajouter", { items: { type: "object", required: ["recipe_id", "portions"], properties: { recipe_id: P("string", ""), portions: P("integer", "Portions à ajouter") } } }) } } },
   { name: "add_to_pantry", description: "Ajoute des produits au placard, au frigo ou au congélateur de la personne, par exemple d'après une photo de son frigo ou de ses courses. Ils arrivent dans l'appli à sa prochaine ouverture ; un produit encore dans la liste de courses en sort.",
     inputSchema: { type: "object", required: ["items"], properties: { items: P("array", "Produits", { items: { type: "object", required: ["name"], properties: {
       name: P("string", "Le produit, en clair"), food: P("string", "Clé de l'aliment (list_foods) si c'en est un : c'est ce qui permet aux recettes de le retirer du placard"),
@@ -335,7 +341,8 @@ async function callTool(env, uh, name, a) {
   };
   const push = (kind, data) => env.DB.prepare("INSERT INTO inbox (uh, kind, data, created) VALUES (?, ?, ?, ?)").bind(uh, kind, JSON.stringify(data), Date.now()).run();
   // Placards perso : seulement si l'appli de la personne sait les recevoir (sinon le message serait perdu)
-  const needPlaces = () => { if (!(V.features || []).includes("places")) throw new Error("L'appli de la personne n'est pas encore à jour pour les placards perso : qu'elle l'ouvre une fois avec Internet, puis réessaie."); };
+  const needFeature = f => { if (!(V.features || []).includes(f)) throw new Error("L'appli de la personne n'est pas encore à jour pour ça : qu'elle l'ouvre une fois avec Internet, puis réessaie."); };
+  const needPlaces = () => needFeature("places");
   // Un lieu donné par l'assistant : sa clé, ou une erreur qui liste les lieux connus. Vide → null (défaut de l'outil).
   const locArg = async (s, places) => {
     if (!str(s, 60)) return null;
@@ -353,7 +360,7 @@ async function callTool(env, uh, name, a) {
         placards_perso: places.map(p => ({ id: p.id, nom: p.nom, emoji: p.emoji, a_la_maison: p.a_la_maison, produits: (V.pantry || []).filter(x => x.lieu === p.id).length })),
         articles_ajoutes_a_la_liste: V.extras || [], recettes_faisables: V.canMake || [] };
     }
-    case "get_week": return { semaine: V.week || null, courses: V.shopping || [] };
+    case "get_week": return { semaine: V.week || null, courses: V.shopping || [], pas_trouves: V.missing || [] };
     case "list_foods": {
       const q = norm(a.query), all = { ...AL, ...foods };
       return Object.entries(all).filter(([k, x]) => !q || norm(x.n + " " + k).includes(q))
@@ -402,7 +409,27 @@ async function callTool(env, uh, name, a) {
       const recipes = Object.fromEntries(items.filter(i => all[i.recette].source === "communauté").map(i => [i.recette, all[i.recette].r]));
       await push("week", { items, goal: +a.meals > 0 ? Math.round(+a.meals) : null, note: str(a.note, 1000), recipes });
       const tot = items.reduce((s, i) => ({ k: s.k + (all[i.recette].r.kcal || 0) * i.n, p: s.p + (all[i.recette].r.prot || 0) * i.n }), { k: 0, p: 0 });
-      return { message: "Semaine proposée : la personne la verra à la prochaine ouverture de l'appli et pourra la lancer.", plats: items.map(i => `${i.n} × ${all[i.recette].r.nom}`), total_kcal: tot.k, total_prot: tot.p };
+      return { message: "Semaine lancée à la prochaine ouverture de l'appli : elle remplace la semaine en cours, la liste de courses est recalculée (moins ce qu'il y a au placard) ; les articles ajoutés à la main et pas encore achetés restent.", plats: items.map(i => `${i.n} × ${all[i.recette].r.nom}`), total_kcal: tot.k, total_prot: tot.p };
+    }
+    case "add_to_week": {
+      needFeature("weekadd");
+      const all = await allRecipes(), items = (a.items || []).map(i => ({ recette: str(i.recipe_id, 40), n: Math.min(60, Math.max(1, Math.round(+i.portions || 1))) }));
+      if (!items.length) throw new Error("items est vide");
+      const bad = items.filter(i => !all[i.recette]).map(i => i.recette);
+      if (bad.length) throw new Error("recettes inconnues : " + bad.join(", "));
+      const recipes = Object.fromEntries(items.filter(i => all[i.recette].source === "communauté").map(i => [i.recette, all[i.recette].r]));
+      await push("weekadd", { items, recipes });
+      return { message: "Ajouté à la semaine en cours à la prochaine ouverture de l'appli ; la liste de courses se met à jour.", plats: items.map(i => `${i.n} × ${all[i.recette].r.nom}`) };
+    }
+    case "remove_from_list": {
+      needFeature("unlist");
+      const items = (Array.isArray(a.items) ? a.items : []).slice(0, 60).map(i => str(i && (i.name ?? i), 80)).filter(Boolean);
+      if (!items.length) throw new Error("items est vide");
+      await push("unlist", { items });
+      // Ce qui est dans la dernière copie de la liste (l'appli refait la recherche sur sa liste à jour)
+      const listed = [...(V.shopping || []).flatMap(r => r.articles || []), ...(V.extras || []).filter(x => !x.achete && !x.pas_trouve).map(x => x.nom)].map(x => String(x).split(" : ")[0]);
+      const hit = nom => { const n = ` ${singTxt(nom)} `; return listed.find(x => normTxt(x) === normTxt(nom)) || listed.find(x => { const m = ` ${singTxt(x)} `; return m.trim().length >= 3 && (n.includes(m) || m.includes(n)); }); };
+      return { message: "Envoyé : retiré de la liste à la prochaine ouverture de l'appli.", trouves: items.map(hit).filter(Boolean), introuvables: items.filter(n => !hit(n)) };
     }
     case "add_to_list": {
       const items = (Array.isArray(a.items) ? a.items : []).slice(0, 40).map(i => ({ nom: str(i && i.name, 80), qte: str(i && i.qty, 40), rayon: RAYS.includes(i && i.aisle) ? i.aisle : "Divers" })).filter(i => i.nom);

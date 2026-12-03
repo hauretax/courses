@@ -15,17 +15,33 @@ const toast = msg => { const t = $("#toast"); t.textContent = msg; t.classList.a
 const NATIVE = window.Android; // présent dans l'appli Android, absent dans un navigateur
 const buzz = (ms = 15) => NATIVE ? NATIVE.vibrate(ms) : navigator.vibrate && navigator.vibrate(ms);
 
-// Tous les articles (fixes + ajoutés) groupés par rayon, sans ceux déjà notés « au placard »
+// Tous les articles (fixes + ajoutés) groupés par rayon, sans ceux déjà notés « au placard » ni ceux pas trouvés au magasin
 function groups() {
-  const have = S.have || {};
-  const g = D.courses.map(r => ({ rayon: r.rayon, items: r.items.filter(i => !have[i[0]]).map(([id, nom, qte]) => ({ id, nom, qte })) }));
+  const have = S.have || {}, miss = S.miss || {};
+  const g = D.courses.map(r => ({ rayon: r.rayon, items: r.items.filter(i => !have[i[0]] && !miss[i[0]]).map(([id, nom, qte]) => ({ id, nom, qte })) }));
   for (const x of S.extras) {
-    if (have[x.id]) continue;
+    if (have[x.id] || miss[x.id]) continue;
     let r = g.find(r => r.rayon === x.rayon);
     if (!r) g.push(r = { rayon: x.rayon, items: [] });
     r.items.push({ ...x, extra: true });
   }
   return g;
+}
+
+// Tous les articles, même ceux sortis de la liste (pour retrouver ceux pas trouvés)
+const groupsAll = () => [...D.courses.flatMap(r => r.items.map(([id, nom, qte]) => ({ id, nom, qte }))), ...S.extras.map(x => ({ ...x, extra: true }))];
+// Pas trouvé au magasin (✕ ou assistant) : l'article sort de la liste sans être supprimé (S.miss), pour pouvoir le remettre
+// en cas d'erreur, jusqu'à la semaine suivante. names = noms donnés par l'assistant. Renvoie { done: [noms], miss: [noms introuvables] }.
+function unlistItems(names) {
+  const done = [], miss = [];
+  for (const nom of names) {
+    const n = ` ${singTxt(nom)} `, all = groups().flatMap(r => r.items).filter(i => !S.checked[i.id]);
+    const i = all.find(i => normTxt(i.nom) === normTxt(nom)) || all.find(i => { const m = ` ${singTxt(i.nom)} `; return m.trim().length >= 3 && (n.includes(m) || m.includes(n)); });
+    if (!i) { miss.push(nom); continue; }
+    (S.miss ||= {})[i.id] = 1;
+    done.push(i.nom);
+  }
+  return { done, miss };
 }
 
 // ---- Onglet Courses ----
@@ -59,11 +75,15 @@ function renderCourses() {
     h += `<h2 ${!left ? `class="fold" data-fold="${esc(r.rayon)}"` : ""}>${esc(r.rayon)} · ${left ? left + " restant" + (left > 1 ? "s" : "") : "✓ <span>▾</span>"}</h2><div class="list">`;
     for (const i of items) h += `<div class="row ${S.checked[i.id] ? "on" : ""}" data-id="${esc(i.id)}">
       <span class="box"></span><span class="txt">${esc(i.nom)}</span><span class="qty">${esc(i.qte || "")}</span>
-      ${i.extra ? `<button class="del" data-del="${esc(i.id)}" aria-label="Supprimer">✕</button>` : ""}</div>`;
+      <button class="del" data-miss="${esc(i.id)}" aria-label="Pas trouvé : retirer de la liste">✕</button></div>`;
     h += `</div>`;
   }
   const nHave = Object.keys(S.have || {}).length;
   if (nHave) h += `<p class="sub" style="text-align:center;margin-top:12px">${nHave} article${nHave > 1 ? "s" : ""} déjà au placard, retiré${nHave > 1 ? "s" : ""} de la liste · <button class="link" id="unhave">Annuler</button></p>`;
+  // Pas trouvés : chacun se remet dans la liste d'un appui (un ✕ touché par erreur)
+  const missed = groupsAll().filter(i => (S.miss || {})[i.id]);
+  if (missed.length) h += `<h2>Pas trouvés · ${missed.length}${missed.length > 1 ? ` <button class="link" id="unmiss">Tout remettre</button>` : ""}</h2><div class="list">${missed.map(i =>
+    `<div class="row missrow"><span class="txt">${esc(i.nom)}</span><span class="qty">${esc(i.qte || "")}</span><button class="link" data-unmiss="${esc(i.id)}">↩️ Remettre</button></div>`).join("")}</div>`;
   if (!all.length && !D.semaine.length) h += `<p class="empty">Ta liste est vide.<br>Choisis tes plats dans Recettes › « Préparer ma semaine » : la liste se remplit toute seule. Tu peux aussi ajouter des articles ci-dessous.</p>`;
   else if (S.hideDone && done === all.length) h +=`<p class="empty">🎉 Tout est dans le panier !</p>`;
 
@@ -78,10 +98,13 @@ function renderCourses() {
     const fold = e.target.closest("[data-fold]");
     if (fold) { openRayons[fold.dataset.fold] = !openRayons[fold.dataset.fold]; return render(); }
     if (e.target.closest("#unhave")) return unhaveAll();
-    const del = e.target.closest("[data-del]");
-    if (del) { S.extras = S.extras.filter(x => x.id !== del.dataset.del); delete S.checked[del.dataset.del]; save(); return render(); }
+    if (e.target.closest("#unmiss")) { S.miss = {}; save(); return render(); }
+    const um = e.target.closest("[data-unmiss]");
+    if (um) { delete (S.miss || {})[um.dataset.unmiss]; buzz(); save(); return render(); }
+    const ms = e.target.closest("[data-miss]");
+    if (ms) { (S.miss ||= {})[ms.dataset.miss] = 1; delete S.checked[ms.dataset.miss]; buzz(); save(); render(); return toast("Pas trouvé : en bas de la liste, « Remettre » en cas d'erreur"); }
     const row = e.target.closest(".row");
-    if (!row) return;
+    if (!row || !row.dataset.id) return;
     if (haveMode) return haveItem(row.dataset.id);
     S.checked[row.dataset.id] = !S.checked[row.dataset.id]; buzz(); save(); render();
   };

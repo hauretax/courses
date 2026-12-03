@@ -205,7 +205,7 @@ function startWeek(semaine, courses) {
   S.food ||= [];
   // Ce qui a été mangé la semaine passée part dans le journal (figé), avant de changer de plan
   S.food = S.food.concat(dayEntriesAll().map(e => ({ nom: e.nom, kcal: Math.round(e.kcal), prot: Math.round(e.prot), meal: "diner", at: e.at })).filter(e => e.kcal));
-  Object.assign(S, { checked: {}, eaten: {}, log: [], steps: {}, ings: {}, sess: {}, stored: {}, have: {}, extras: [], pre: {} });
+  Object.assign(S, { checked: {}, eaten: {}, log: [], steps: {}, ings: {}, sess: {}, stored: {}, have: {}, miss: {}, extras: [], pre: {} });
   S.plan = { semaine, courses }; S.weekStart = new Date().toISOString();
   applyPlan(); save(); closePlan(); toast("Nouvelle semaine lancée 🎉");
 }

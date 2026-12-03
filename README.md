@@ -33,13 +33,15 @@ Dans l'appli : ⚙️ › *Connecter un assistant* › *Activer*, puis copie le 
 | `search_recipes`, `get_recipe` | Recettes de base, de la communauté et personnelles |
 | `list_foods` | Aliments connus (kcal, protéines, poids d'une pièce) |
 | `create_recipe` | Ajoute une recette (et la partage si demandé) |
-| `propose_week` | Propose le programme de la semaine ; la personne l'accepte dans l'appli |
+| `propose_week` | Lance le programme de la semaine, sans validation : la liste de courses suit |
+| `add_to_week` | Ajoute un plat à la semaine en cours sans la relancer |
 | `set_goals`, `log_food` | Change les objectifs, note un repas dans le journal (et le retire du placard s'il en vient) |
+| `remove_from_list` | Retire de la liste un article pas trouvé au magasin |
 | `remove_from_pantry` | Retire du placard un produit fini, jeté ou mangé hors journal |
 | `manage_place` | Crée, renomme, vide ou supprime un placard perso (bureau, cave…), à la maison ou ailleurs |
 | `move_in_pantry` | Déplace des produits d'un lieu à un autre (des bananes de la maison au bureau) |
 
-Ce que l'assistant écrit arrive dans l'appli à sa prochaine ouverture. Une semaine proposée n'est jamais lancée sans l'accord de la personne.
+Ce que l'assistant écrit arrive dans l'appli à sa prochaine ouverture ; la semaine qu'il envoie est lancée tout de suite.
 
 ## Technique
 

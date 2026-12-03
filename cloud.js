@@ -116,8 +116,9 @@ function buildView() {
     shopping: safe(() => groups().map(r => ({ rayon: r.rayon, articles: r.items.filter(i => !S.checked[i.id]).map(i => i.nom + (i.qte ? " : " + i.qte : "")) })).filter(r => r.articles.length), []),
     pantry: S.pantry.map(p => ({ nom: pName(p), quantite: pQty(p), lieu: p.loc, ...(p.exp ? { limite: p.exp } : {}), ...(p.k ? { cle: p.k } : {}) })),
     places: (S.places || []).map(p => ({ id: p.id, nom: p.nom, emoji: p.e, a_la_maison: !p.away })),
-    features: ["places"], // ce que cette version de l'appli sait recevoir (le serveur refuse le reste aux versions plus anciennes)
-    extras: S.extras.map(x => ({ nom: x.nom, ...(x.qte ? { quantite: x.qte } : {}), achete: !!(S.checked[x.id] || S.stored[x.id]) })),
+    missing: groupsAll().filter(i => (S.miss || {})[i.id]).map(i => i.nom + (i.qte ? " : " + i.qte : "")),
+    features: ["places", "weekadd", "unlist"], // ce que cette version de l'appli sait recevoir (le serveur refuse le reste aux versions plus anciennes)
+    extras: S.extras.map(x => ({ nom: x.nom, ...(x.qte ? { quantite: x.qte } : {}), achete: !!(S.checked[x.id] || S.stored[x.id]), ...((S.miss || {})[x.id] ? { pas_trouve: true } : {}) })),
     canMake: safe(() => canMake(15).map(x => ({ id: x.id, nom: getR(x.id).nom, on_a: x.got.map(k => (AL[k] || {}).n || k), il_manque: x.miss.map(k => (AL[k] || {}).n || k) })), []),
     dishes: S.plats.map(p => ({ nom: p.nom, portions: p.n, lieu: p.loc, a_manger_avant: platExp(p), kcal_portion: p.kcalP, ...(p.rid ? { id_recette: p.rid } : {}) })),
     ratings: Object.entries(S.notes).filter(([id]) => getR(id)).map(([id, n]) => ({ id, nom: getR(id).nom, stars: n.stars, tags: n.tags, txt: n.txt, fois_cuisine: cooksOf(id).length })),
@@ -188,7 +189,7 @@ async function pullNow() {
 }
 // Ce que l'assistant a déposé pour l'appli
 function handleInbox(items) {
-  let week = false; const msgs = [];
+  const msgs = [];
   for (const { id, kind, data: d } of items) {
     try {
       if (kind === "recipe") {
@@ -217,6 +218,8 @@ function handleInbox(items) {
         for (const it of d.items || []) {
           const nom = String(it.nom || "").trim();
           if (!nom || groups().some(r => r.items.some(i => !S.checked[i.id] && normTxt(i.nom) === normTxt(nom)))) continue; // déjà dans la liste
+          const back = groupsAll().find(i => (S.miss || {})[i.id] && normTxt(i.nom) === normTxt(nom));
+          if (back) { delete S.miss[back.id]; n++; continue; } // pas trouvé puis redemandé : il revient dans la liste
           S.extras.push({ id: "x" + Date.now().toString(36) + n, nom, qte: it.qte || "", rayon: RAY_ORDER.includes(it.rayon) ? it.rayon : "Divers" });
           n++;
         }
@@ -236,16 +239,39 @@ function handleInbox(items) {
         if (r.miss.length) msgs.push("pas au placard : " + r.miss.join(", "));
       } else if (kind === "receipt") {
         msgs.push(applyReceipt(d));
-      } else if (kind === "week") {
+      } else if (kind === "week" || kind === "weekadd") { // semaine de l'assistant : lancée tout de suite (week), ou plats ajoutés à la semaine en cours (weekadd)
         for (const [rid, r] of Object.entries(d.recipes || {})) if (!getR(rid)) { PUB[rid] = r; mergeAlim(r); }
-        S.proposal = { items: d.items, goal: d.goal, note: d.note }; week = true;
+        const m = applyAssistantWeek(d.items || [], d.goal, kind === "weekadd"); if (m) msgs.push(m);
+      } else if (kind === "unlist") { // articles pas trouvés au magasin : ils sortent de la liste
+        const r = unlistItems(d.items || []);
+        if (r.done.length) msgs.push("retiré de la liste : " + r.done.join(", "));
+        if (r.miss.length) msgs.push("pas dans la liste : " + r.miss.join(", "));
       }
     } catch {}
     S.acks.push(id);
   }
   save(); render();
   if (msgs.length) toast("🤖 " + msgs.join(", "));
-  if (week) showProposal();
+}
+// La semaine envoyée par l'assistant, sans validation dans l'appli. items = [{ recette, n }].
+//  - add : les plats s'ajoutent à la semaine en cours ; seuls les articles touchés bougent dans la liste (le reste garde ses cases) ;
+//  - sinon : nouvelle semaine (comme « Lancer ») ; les articles ajoutés à la main et pas encore achetés restent dans la liste.
+// Renvoie le message à afficher, ou "" si aucune recette n'est connue.
+function applyAssistantWeek(items, goal, add) {
+  items = items.filter(i => getR(i.recette) && i.n > 0);
+  for (const i of items) { if (!D.recettes[i.recette] && !S.lib[i.recette]) keep(i.recette); markFresh(i.recette); } // gardée même si elle quitte le catalogue
+  const more = items.flatMap(i => Array.from({ length: i.n }, () => ({ recette: i.recette })));
+  if (!more.length) return "";
+  const names = items.map(i => getR(i.recette).nom).join(", ");
+  if (add && S.plan && S.plan.semaine) {
+    const sem = S.plan.semaine, before = sem.map(d => ({ ...d, avec: d.avec && d.avec.map(x => ({ ...x })) }));
+    sem.push(...more); patchCourses(before, sem);
+    return `ajouté à la semaine : ${names}, liste de courses mise à jour`;
+  }
+  const extras = S.extras.filter(x => !S.checked[x.id] && !S.stored[x.id] && !(S.have || {})[x.id] && !(S.miss || {})[x.id]);
+  if (goal) S.goal = goal;
+  delete S.proposal; startWeek(more, buildCourses(more)); S.extras = extras;
+  return `nouvelle semaine lancée (${names}), liste de courses prête`;
 }
 function showProposal() {
   const p = S.proposal; if (!p) return;
@@ -312,7 +338,7 @@ function sheetSettings() {
 const mcpUrl = () => `${API}/mcp/${UID}`;
 function sheetAssistant() {
   if (!S.sync) return openSheet(`<h3>🤖 Connecter un assistant</h3>
-    <p class="sub">Un assistant (Claude, ChatGPT…) peut te préparer ta semaine : il connaît les recettes disponibles, ce que tu as au placard, ce que tu as mangé et les plats que tu as aimés. Il peut te proposer une semaine, créer des recettes, remplacer un ingrédient qui manque au magasin, ajouter des articles à ta liste, lire tes tickets de caisse, noter un repas dans ton journal et retirer du placard ce que tu as mangé ou jeté.</p>
+    <p class="sub">Un assistant (Claude, ChatGPT…) peut te préparer ta semaine : il connaît les recettes disponibles, ce que tu as au placard, ce que tu as mangé et les plats que tu as aimés. Il peut lancer ta semaine (elle arrive directement dans ta liste de courses), y ajouter un plat, créer des recettes, remplacer un ingrédient qui manque au magasin, ajouter ou retirer des articles de ta liste, lire tes tickets de caisse, noter un repas dans ton journal et retirer du placard ce que tu as mangé ou jeté.</p>
     <p class="sub">Pour ça, l'appli doit envoyer une <b>copie de tes données</b> (journal, placard, semaine, notes, recettes, et les photos de tes tickets de caisse pour qu'il les lise ; pas les photos de tes plats) sur le serveur, rangée sous ton code personnel. Sans cette option, rien de personnel ne quitte ton téléphone. Tu peux tout effacer du serveur quand tu veux.</p>
     <button class="primary wide" id="aon">Activer</button>`, () => {
     $("#aon").onclick = async () => {
